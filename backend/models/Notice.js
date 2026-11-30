@@ -16,4 +16,12 @@ const noticeSchema = new mongoose.Schema({
 noticeSchema.index({ collegeId: 1, expiryDate: 1 });
 noticeSchema.index({ collegeId: 1, isActive: 1 });
 
+// Cross-Platform Sync: mirror to announcements collection for mobile app compatibility
+noticeSchema.post('save', async function (doc) {
+  try {
+    const { syncNoticeToMobile } = require('../services/crossPlatformSync');
+    await syncNoticeToMobile(doc);
+  } catch {}
+});
+
 module.exports = mongoose.model('Notice', noticeSchema);

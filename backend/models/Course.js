@@ -13,4 +13,12 @@ const courseSchema = new mongoose.Schema({
 
 courseSchema.index({ collegeId: 1, code: 1 }, { unique: true });
 
+// Cross-Platform Sync: mirror to programs collection for mobile app compatibility
+courseSchema.post('save', async function (doc) {
+  try {
+    const { syncProgramToMobile } = require('../services/crossPlatformSync');
+    await syncProgramToMobile(doc);
+  } catch {}
+});
+
 module.exports = mongoose.model('Course', courseSchema);

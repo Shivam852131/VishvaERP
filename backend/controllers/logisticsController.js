@@ -5,6 +5,7 @@ const User = require('../models/User');
 const { emitDataChange } = require('../utils/realtime');
 const { logAudit } = require('../services/auditService');
 const { buildUpdate } = require('../utils/safeUpdate');
+const { syncHostelAllocationToMobile, syncHostelDeallocationToMobile } = require('../services/crossPlatformSync');
 
 // Helper to generate unique digital bus pass number
 function generateBusPassNumber(routeCode) {
@@ -256,6 +257,16 @@ const allocateRoom = asyncHandler(async (req, res) => {
   logAudit(req, 'update', 'hostel_allocation', { resourceId: updatedRoom._id, description: `Allocated ${student.name} to room ${updatedRoom.roomNumber}`, metadata: { studentId: student._id, roomNumber: updatedRoom.roomNumber } });
   emitDataChange(req, { collegeId: String(req.user.collegeId), roles: ['collegeAdmin', 'superadmin', 'student'], resource: 'hostels', action: 'allocated' });
 
+  // Cross-Platform Sync: ensure mobile client sees active allocation
+  syncHostelAllocationToMobile({
+    collegeId: req.user.collegeId,
+    hostelId: updatedRoom.hostelId,
+    studentId: student._id,
+    roomNumber: updatedRoom.roomNumber,
+    bedNumber: req.body?.bedNumber || 'Bed-1',
+    status: 'active',
+  });
+
   const populatedRoom = await Room.findById(updatedRoom._id)
     .populate('hostelId', 'name type')
     .populate('occupants', 'name rollNo department semester');
@@ -295,6 +306,13 @@ const deallocateRoom = asyncHandler(async (req, res) => {
   room.occupants = room.occupants.filter(id => String(id) !== String(targetStudentId));
   room.status = 'available';
   await room.save();
+
+  // Cross-Platform Sync: ensure mobile client sees deallocation
+  syncHostelDeallocationToMobile({
+    collegeId: req.user.collegeId,
+    studentId: targetStudentId,
+    hostelId: room.hostelId,
+  });
 
   emitDataChange(req, { collegeId: String(req.user.collegeId), roles: ['collegeAdmin', 'superadmin', 'student'], resource: 'hostels', action: 'deallocated' });
   res.json({ success: true, message: 'Student deallocated from room', room });
@@ -347,6 +365,16 @@ const transferRoom = asyncHandler(async (req, res) => {
     targetRoom.status = 'occupied';
   }
   await targetRoom.save();
+
+  // Cross-Platform Sync: ensure mobile client sees updated room allocation
+  syncHostelAllocationToMobile({
+    collegeId: req.user.collegeId,
+    hostelId: targetRoom.hostelId,
+    studentId: student._id,
+    roomNumber: targetRoom.roomNumber,
+    bedNumber: 'Bed-1',
+    status: 'active',
+  });
 
   logAudit(req, 'update', 'hostel_transfer', {
     resourceId: targetRoom._id,

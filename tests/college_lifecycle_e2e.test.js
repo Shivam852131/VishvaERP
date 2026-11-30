@@ -246,6 +246,20 @@ test('TransportRoute model validates bus capacity, stops, and digital passes', (
   assert.strictEqual(route.passes[0].status, 'active');
 });
 
+// ── 9. Cross-Platform Data Synchronization Bridge ─────────────────────────────
+console.log('\n[9/9] Verifying Cross-Platform Data Synchronization Bridge...');
+
+test('crossPlatformSync service exports all two-way synchronization handlers', () => {
+  const sync = require('../backend/services/crossPlatformSync');
+  assert(typeof sync.syncHostelAllocationToMobile === 'function', 'syncHostelAllocationToMobile must be exported');
+  assert(typeof sync.syncHostelDeallocationToMobile === 'function', 'syncHostelDeallocationToMobile must be exported');
+  assert(typeof sync.syncProgramToMobile === 'function', 'syncProgramToMobile must be exported');
+  assert(typeof sync.syncSubjectToMobile === 'function', 'syncSubjectToMobile must be exported');
+  assert(typeof sync.syncTimetableToMobile === 'function', 'syncTimetableToMobile must be exported');
+  assert(typeof sync.syncNoticeToMobile === 'function', 'syncNoticeToMobile must be exported');
+  assert(typeof sync.syncLiveSessionToMobile === 'function', 'syncLiveSessionToMobile must be exported');
+});
+
 console.log('\n===============================================================');
 console.log(` SUMMARY: ${passed} of ${passed + failed} College E2E tests passed (${Math.round((passed / (passed + failed)) * 100)}%)`);
 console.log('===============================================================');
