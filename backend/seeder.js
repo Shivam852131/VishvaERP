@@ -1,4 +1,12 @@
 require('dotenv').config({ path: require('path').resolve(__dirname, '..', '.env') });
+const dns = require('dns');
+if (process.env.MONGO_URI && process.env.MONGO_URI.includes('+srv')) {
+  try {
+    dns.setServers(['8.8.8.8', '8.8.4.4']);
+  } catch (dnsErr) {
+    console.warn('DNS server fallback notice:', dnsErr.message);
+  }
+}
 const mongoose = require('mongoose');
 const bcrypt = require('bcryptjs');
 const User = require('./models/User');
@@ -73,32 +81,43 @@ async function seed() {
   // 3. College
   console.log('3. Creating sample college...');
   const [college] = await College.insertMany([
-    { name: 'Tech University', code: 'TECH001', email: 'admin@techuniversity.edu', phone: '+91-9876543210', address: '123 Tech Park', city: 'Bangalore', state: 'Karnataka', country: 'India', isActive: true, plan: 'enterprise', departments: DEPARTMENTS },
+    { name: 'Vishva Institute of Technology', code: 'VIT', email: 'admin@techuniversity.edu', phone: '+91-9876543210', address: 'Tech Campus, Electronic City', city: 'Bangalore', state: 'Karnataka', country: 'India', isActive: true, plan: 'enterprise', departments: DEPARTMENTS },
   ]);
+  // Also register alias code TECH001 for legacy references
+  await College.updateOne(
+    { code: 'TECH001' },
+    { $setOnInsert: { name: 'Vishva Institute of Technology', code: 'TECH001', email: 'admin@techuniversity.edu', phone: '+91-9876543210', address: 'Tech Campus, Electronic City', city: 'Bangalore', state: 'Karnataka', country: 'India', isActive: true, plan: 'enterprise', departments: DEPARTMENTS } },
+    { upsert: true }
+  );
 
   // 4. Users
   console.log('4. Creating sample users...');
-  const ca = await User.create({ name: 'Dr. A. Sharma', email: 'admin@techuniversity.edu', password: 'Admin@123', role: 'collegeAdmin', collegeId: college._id, isActive: true });
+  const ca = await User.create({ name: 'Dr. A. Sharma', email: 'admin@techuniversity.edu', password: 'Admin@123', role: 'collegeAdmin', collegeId: college._id, college: college.name, status: 'active', isActive: true });
   college.adminId = ca._id; await college.save();
+
+  // Mobile College Admin persona
+  await User.create({ name: 'Ananya Reddy', email: 'ananya@campus.edu', password: 'Admin@123', role: 'collegeAdmin', collegeId: college._id, college: college.name, status: 'active', isActive: true });
+  await User.create({ name: 'Campus Admin', email: 'admin@vishvaerp.com', password: 'Admin@123456', role: 'collegeAdmin', collegeId: college._id, college: college.name, status: 'active', isActive: true });
 
   const fData = [
     { name: 'Prof. Rajesh Kumar', email: 'rajesh@techuniversity.edu', department: 'Computer Science' },
     { name: 'Dr. Sunita Verma', email: 'sunita@techuniversity.edu', department: 'Computer Science' },
     { name: 'Prof. Amit Patel', email: 'amit@techuniversity.edu', department: 'Electronics' },
     { name: 'Dr. Priya Singh', email: 'priya@techuniversity.edu', department: 'Mechanical' },
+    { name: 'Dr. Meera Iyer', email: 'meera@campus.edu', department: 'Computer Science' },
   ];
   const faculty = [];
   for (const f of fData) {
-    const fac = await User.create(Object.assign({}, f, { password: 'Faculty@123', role: 'faculty', collegeId: college._id, subjects: [], isActive: true }));
+    const fac = await User.create(Object.assign({}, f, { password: 'Faculty@123', role: 'faculty', collegeId: college._id, college: college.name, status: 'active', subjects: [], isActive: true }));
     faculty.push(fac);
   }
 
-  const sNames = ['Aarav Gupta','Diya Patel','Arjun Singh','Ananya Sharma','Rohan Verma','Ishita Kumar','Vivaan Reddy','Myra Joshi','Aditya Nair','Sara Khan'];
+  const sNames = ['Aarav Sharma','Diya Patel','Arjun Singh','Ananya Sharma','Rohan Verma','Ishita Kumar','Vivaan Reddy','Myra Joshi','Aditya Nair','Sara Khan'];
   const students = [];
   for (let i = 0; i < sNames.length; i++) {
     const s = await User.create({
       name: sNames[i], email: 'student' + (i+1) + '@techuniversity.edu', password: 'Student@123', role: 'student',
-      collegeId: college._id, rollNo: 'TECH' + String(i+1).padStart(4,'0'), semester: SEMESTERS[i % SEMESTERS.length],
+      collegeId: college._id, college: college.name, status: 'active', rollNo: 'VIT-' + String(i+1).padStart(3,'0'), semester: SEMESTERS[i % SEMESTERS.length],
       department: DEPARTMENTS[i % DEPARTMENTS.length], isActive: true, gender: i % 2 === 0 ? 'male' : 'female',
       enrollmentNo: 'ENR24' + String(i+1).padStart(5,'0'),
       admissionDate: randomDate(new Date('2023-06-01'), new Date('2024-08-01')),
@@ -107,11 +126,31 @@ async function seed() {
     students.push(s);
   }
 
+  // Mobile student persona: aarav@campus.edu
+  const aaravCampus = await User.create({
+    name: 'Aarav Sharma', email: 'aarav@campus.edu', password: 'Student@123', role: 'student',
+    collegeId: college._id, college: college.name, status: 'active', rollNo: 'VIT-001', semester: 3,
+    department: 'Computer Science', isActive: true, gender: 'male', enrollmentNo: 'ENR2400001',
+    admissionDate: new Date('2023-08-01'), dateOfBirth: new Date('2003-05-15'),
+  });
+  students.push(aaravCampus);
+
   for (let i = 0; i < 2; i++) {
-    const p = await User.create({ name: 'Parent ' + (i+1), email: 'parent' + (i+1) + '@example.com', password: 'Parent@123', role: 'parent', collegeId: college._id, children: [students[i]._id], isActive: true });
+    const p = await User.create({ name: 'Parent ' + (i+1), email: 'parent' + (i+1) + '@example.com', password: 'Parent@123', role: 'parent', collegeId: college._id, college: college.name, status: 'active', children: [students[i]._id], isActive: true });
     students[i].parentId = p._id; await students[i].save();
   }
-  console.log('   ' + faculty.length + ' faculty, ' + students.length + ' students');
+
+  // Mobile Parent persona: rohit@campus.edu
+  const rohitCampus = await User.create({ name: 'Rohit Sharma', email: 'rohit@campus.edu', password: 'Parent@123', role: 'parent', collegeId: college._id, college: college.name, status: 'active', children: [aaravCampus._id], isActive: true });
+  aaravCampus.parentId = rohitCampus._id; await aaravCampus.save();
+
+  // Additional campus personnel
+  await User.create({ name: 'Rajesh Accountant', email: 'accountant@techuniversity.edu', password: 'Accountant@123', role: 'accountant', collegeId: college._id, college: college.name, status: 'active', isActive: true });
+  await User.create({ name: 'Anita Librarian', email: 'librarian@techuniversity.edu', password: 'Librarian@123', role: 'librarian', collegeId: college._id, college: college.name, status: 'active', isActive: true });
+  await User.create({ name: 'Ramesh Warden', email: 'warden@techuniversity.edu', password: 'Warden@123', role: 'warden', collegeId: college._id, college: college.name, status: 'active', isActive: true });
+  await User.create({ name: 'Suresh Transport', email: 'transport@techuniversity.edu', password: 'Transport@123', role: 'transport', collegeId: college._id, college: college.name, status: 'active', isActive: true });
+
+  console.log('   ' + faculty.length + ' faculty, ' + students.length + ' students, plus admins, parents, and campus staff');
 
   // 5. Courses & Subjects
   console.log('5. Creating courses and subjects...');
@@ -431,6 +470,199 @@ async function seed() {
     console.log('   Encrypted college Razorpay credentials saved to PaymentConfig');
   } catch (e) {
     console.log('   (payment config seed skipped: ' + e.message + ')');
+  }
+
+  // 17. Harmonizing Cross-Platform Collections for Mobile App Parity
+  console.log('17. Harmonizing cross-platform collections for Mobile App parity...');
+  try {
+    const db = mongoose.connection.db;
+
+    // 17a. programs collection (Mobile equivalent of Course)
+    const progCol = db.collection('programs');
+    for (const c of courses) {
+      await progCol.updateOne(
+        { collegeId: college._id, code: c.code },
+        {
+          $set: {
+            _id: c._id,
+            collegeId: college._id,
+            name: c.name,
+            code: c.code,
+            department: c.department,
+            duration: c.duration,
+            totalSemesters: c.totalSemesters,
+            isActive: true,
+            updatedAt: new Date().toISOString(),
+          }
+        },
+        { upsert: true }
+      );
+    }
+
+    // 17b. courses collection (Mobile equivalent of Subject)
+    const cCol = db.collection('courses');
+    for (const s of subjects) {
+      await cCol.updateOne(
+        { collegeId: college._id, code: s.code },
+        {
+          $set: {
+            _id: s._id,
+            collegeId: college._id,
+            programId: s.courseId,
+            name: s.name,
+            code: s.code,
+            semester: String(s.semester),
+            credits: s.credits,
+            facultyId: s.facultyId,
+            type: s.type,
+            isActive: true,
+            updatedAt: new Date().toISOString(),
+          }
+        },
+        { upsert: true }
+      );
+    }
+
+    // 17c. classrooms collection
+    const classCol = db.collection('classrooms');
+    await classCol.deleteMany({ collegeId: college._id });
+    const cls = await classCol.insertMany([
+      { collegeId: college._id, name: 'LH-101', building: 'Academic Block A', floor: 1, capacity: 60, type: 'lecture_hall', facilities: ['Projector', 'AC', 'WiFi'] },
+      { collegeId: college._id, name: 'LH-102', building: 'Academic Block A', floor: 1, capacity: 60, type: 'lecture_hall', facilities: ['Projector', 'AC', 'WiFi'] },
+      { collegeId: college._id, name: 'CS-Lab-1', building: 'IT Block', floor: 2, capacity: 40, type: 'computer_lab', facilities: ['Computers', 'LAN', 'AC'] },
+      { collegeId: college._id, name: 'EC-Lab-1', building: 'Science Block', floor: 1, capacity: 35, type: 'lab', facilities: ['Oscilloscopes', 'Breadboards'] },
+    ]);
+
+    // 17d. course_enrollments
+    const enrCol = db.collection('course_enrollments');
+    await enrCol.deleteMany({ collegeId: college._id });
+    const enrollments = [];
+    for (const stu of students) {
+      for (const sub of subjects) {
+        if (sub.semester === stu.semester) {
+          enrollments.push({
+            collegeId: college._id,
+            studentId: stu._id,
+            courseId: sub._id,
+            programId: sub.courseId,
+            semester: String(sub.semester),
+            academicYear: '2024-2025',
+            status: 'enrolled',
+            enrolledAt: new Date().toISOString(),
+          });
+        }
+      }
+    }
+    if (enrollments.length > 0) await enrCol.insertMany(enrollments);
+
+    // 17e. timetable_slots
+    const ttCol = db.collection('timetable_slots');
+    await ttCol.deleteMany({ collegeId: college._id });
+    const slots = [];
+    const classList = Object.values(cls.insertedIds);
+    for (let d = 0; d < DAYS.length; d++) {
+      for (let t = 0; t < 3; t++) {
+        const sub = subjects[(d * 3 + t) % subjects.length];
+        slots.push({
+          collegeId: college._id,
+          courseId: sub._id,
+          programId: sub.courseId,
+          facultyId: sub.facultyId,
+          classroomId: classList[t % classList.length],
+          dayOfWeek: DAYS[d],
+          startTime: TIMES[t],
+          endTime: TIMES[t + 1],
+          room: 'LH-10' + (t + 1),
+          updatedAt: new Date().toISOString(),
+        });
+      }
+    }
+    if (slots.length > 0) await ttCol.insertMany(slots);
+
+    // 17f. hostel_allocations
+    const haCol = db.collection('hostel_allocations');
+    await haCol.deleteMany({ collegeId: college._id });
+    const boysHostelDoc = await Hostel.findOne({ collegeId: college._id, type: 'boys' });
+    const girlsHostelDoc = await Hostel.findOne({ collegeId: college._id, type: 'girls' });
+    if (boysHostelDoc && girlsHostelDoc) {
+      await haCol.insertMany([
+        { collegeId: college._id, hostelId: boysHostelDoc._id, studentId: students[0]._id, room: 'A-101', bed: 'Bed-1', status: 'active', startDate: new Date().toISOString().slice(0, 10), updatedAt: new Date().toISOString() },
+        { collegeId: college._id, hostelId: boysHostelDoc._id, studentId: students[2]._id, room: 'A-101', bed: 'Bed-2', status: 'active', startDate: new Date().toISOString().slice(0, 10), updatedAt: new Date().toISOString() },
+        { collegeId: college._id, hostelId: girlsHostelDoc._id, studentId: students[1]._id, room: 'B-101', bed: 'Bed-1', status: 'active', startDate: new Date().toISOString().slice(0, 10), updatedAt: new Date().toISOString() },
+        { collegeId: college._id, hostelId: girlsHostelDoc._id, studentId: students[3]._id, room: 'B-101', bed: 'Bed-2', status: 'active', startDate: new Date().toISOString().slice(0, 10), updatedAt: new Date().toISOString() },
+      ]);
+    }
+
+    // 17g. Dynamic Mess Menus in both mobile collections
+    const menuDoc = {
+      collegeId: college._id,
+      hostelId: boysHostelDoc ? boysHostelDoc._id : null,
+      schedule: {
+        breakfast: { label: 'Breakfast', time: '7:30 - 9:00 AM', items: ['Idli Sambar', 'Poha & Hot Tea', 'Bread Butter Jam', 'Boiled Eggs / Toast'], icon: '🌅' },
+        lunch: { label: 'Lunch', time: '12:30 - 2:00 PM', items: ['Steamed Rice', 'Dal Tadka', 'Paneer Butter Masala', 'Warm Chapatis', 'Curd Rice & Pickle'], icon: '☀️' },
+        snacks: { label: 'Snacks', time: '4:30 - 5:30 PM', items: ['Crispy Samosa & Mint Chutney', 'Filter Coffee / Masala Tea', 'Biscuits'], icon: '🍵' },
+        dinner: { label: 'Dinner', time: '7:30 - 9:00 PM', items: ['Veg Dum Biryani with Raita', 'Jeera Rice & Rajma', 'Tandoori Roti', 'Gulab Jamun'], icon: '🌙' },
+      },
+      updatedAt: new Date().toISOString(),
+    };
+    await db.collection('mess_menu').updateOne({ collegeId: college._id }, { $set: menuDoc }, { upsert: true });
+    await db.collection('mess_menus').updateOne({ collegeId: college._id }, { $set: menuDoc }, { upsert: true });
+
+    // 17h. announcements (mirroring notices)
+    const annCol = db.collection('announcements');
+    await annCol.deleteMany({ collegeId: college._id });
+    await annCol.insertMany([
+      { collegeId: college._id, title: 'Holiday Notice - Diwali', body: 'College closed Oct 30 to Nov 3 for Diwali festivities.', audience: 'all', createdById: ca._id, createdAt: new Date().toISOString() },
+      { collegeId: college._id, title: 'Mid-Term Exam Schedule', body: 'Mid-term exams commence next Monday. Check your course dashboard.', audience: 'student', createdById: ca._id, createdAt: new Date().toISOString() },
+      { collegeId: college._id, title: 'Campus Placement Drive 2025', body: 'Top tech tier-1 companies visiting campus next week. Register with TPO.', audience: 'student', createdById: ca._id, createdAt: new Date().toISOString() },
+    ]);
+
+    // 17i. transport_routes
+    const trCol = db.collection('transport_routes');
+    await trCol.deleteMany({ collegeId: college._id });
+    await trCol.insertOne({
+      collegeId: college._id,
+      routeName: 'Route 101 - Koramangala to Campus',
+      routeCode: 'R101',
+      busNumber: 'KA-01-A-1001',
+      driverName: 'Suresh Patil',
+      driverPhone: '+91-9876543280',
+      capacity: 40,
+      stops: [
+        { stopName: 'Koramangala Water Tank', sequence: 1, pickupTime: '07:30 AM', dropTime: '05:30 PM' },
+        { stopName: 'HSR Layout 5th Sector', sequence: 2, pickupTime: '07:50 AM', dropTime: '05:10 PM' },
+        { stopName: 'Campus Main Gate', sequence: 3, pickupTime: '08:30 AM', dropTime: '04:30 PM' },
+      ],
+      status: 'active',
+      updatedAt: new Date().toISOString(),
+    });
+
+    // 17j. grievances & admissions
+    await db.collection('grievances').deleteMany({ collegeId: college._id });
+    await db.collection('grievances').insertOne({
+      collegeId: college._id,
+      studentId: students[0]._id,
+      category: 'hostel',
+      subject: 'High-speed WiFi router installation in Block A',
+      description: 'Corner rooms have low signal strength during evening hours.',
+      status: 'in_progress',
+      createdAt: new Date().toISOString(),
+    });
+
+    await db.collection('admissions').deleteMany({ collegeId: college._id });
+    await db.collection('admissions').insertOne({
+      collegeId: college._id,
+      applicantName: 'Kunal Deshmukh',
+      email: 'kunal@example.com',
+      phone: '+91-9876543290',
+      programApplied: 'B.Tech Computer Science',
+      status: 'approved',
+      submittedAt: new Date().toISOString(),
+    });
+
+    console.log('   Synchronized programs, courses, classrooms, timetable_slots, hostel_allocations, mess menus, announcements, and transit fleet');
+  } catch (syncErr) {
+    console.warn('   (Cross-platform mobile sync warning: ' + syncErr.message + ')');
   }
 
   college.totalStudents = students.length;

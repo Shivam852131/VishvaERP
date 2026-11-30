@@ -8,7 +8,7 @@ const userSchema = new mongoose.Schema({
   passwordHash: { type: String, select: false },
   role: {
     type: String,
-    enum: ['superadmin', 'super_admin', 'collegeAdmin', 'college_admin', 'faculty', 'student', 'parent'],
+    enum: ['superadmin', 'super_admin', 'collegeAdmin', 'college_admin', 'faculty', 'student', 'parent', 'accountant', 'librarian', 'warden', 'transport'],
     required: true,
   },
   status: { type: String, enum: ['active', 'suspended', 'inactive'], default: 'active' },
@@ -56,10 +56,17 @@ const userSchema = new mongoose.Schema({
 
 // Hash password before save
 userSchema.pre('save', async function (next) {
-  if (!this.isModified('password') || !this.password || typeof this.password !== 'string') return next();
+  if (!this.isModified('password') || !this.password || typeof this.password !== 'string') {
+    if (this.password && !this.passwordHash) this.passwordHash = this.password;
+    return next();
+  }
   // Prevent re-hashing if already a bcrypt hash
-  if (this.password.startsWith('$2a$') || this.password.startsWith('$2b$')) return next();
+  if (this.password.startsWith('$2a$') || this.password.startsWith('$2b$')) {
+    this.passwordHash = this.password;
+    return next();
+  }
   this.password = await bcrypt.hash(this.password, 12);
+  this.passwordHash = this.password;
   next();
 });
 

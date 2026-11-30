@@ -6,6 +6,10 @@ const ROLE_ALIASES = {
   faculty: 'faculty',
   student: 'student',
   parent: 'parent',
+  accountant: 'accountant',
+  librarian: 'librarian',
+  warden: 'warden',
+  transport: 'transport',
 };
 
 const canonicalRole = (role) => {
