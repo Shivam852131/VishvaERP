@@ -4,12 +4,14 @@ const bcrypt = require('bcryptjs');
 const userSchema = new mongoose.Schema({
   name: { type: String, required: true, trim: true },
   email: { type: String, required: true, unique: true, lowercase: true, trim: true },
-  password: { type: String, required: true, minlength: 6 },
+  password: { type: String, required: function() { return !this.passwordHash; } },
+  passwordHash: { type: String, select: false },
   role: {
     type: String,
-    enum: ['superadmin', 'collegeAdmin', 'faculty', 'student', 'parent'],
+    enum: ['superadmin', 'super_admin', 'collegeAdmin', 'college_admin', 'faculty', 'student', 'parent'],
     required: true,
   },
+  status: { type: String, enum: ['active', 'suspended', 'inactive'], default: 'active' },
   collegeId: { type: mongoose.Schema.Types.ObjectId, ref: 'College', default: null },
   phone: { type: String, trim: true },
   address: { type: String, trim: true },
@@ -61,18 +63,19 @@ userSchema.pre('save', async function (next) {
   next();
 });
 
-// Compare password method with auto-migration fallback
+// Compare password method with auto-migration fallback & cross-platform passwordHash support
 userSchema.methods.matchPassword = async function (enteredPassword) {
   if (!enteredPassword || typeof enteredPassword !== 'string') {
     return false;
   }
-  if (!this.password || typeof this.password !== 'string') {
+  const hash = this.password || this.passwordHash;
+  if (!hash || typeof hash !== 'string') {
     return false;
   }
 
   // Legacy plaintext fallback & auto-migration
-  if (!this.password.startsWith('$2a$') && !this.password.startsWith('$2b$')) {
-    if (this.password === enteredPassword) {
+  if (!hash.startsWith('$2a$') && !hash.startsWith('$2b$')) {
+    if (hash === enteredPassword) {
       this.password = enteredPassword;
       await this.save();
       return true;
@@ -81,16 +84,17 @@ userSchema.methods.matchPassword = async function (enteredPassword) {
   }
 
   try {
-    return await bcrypt.compare(enteredPassword, this.password);
+    return await bcrypt.compare(enteredPassword, hash);
   } catch (err) {
     return false;
   }
 };
 
-// Don't return password in JSON
+// Don't return password or passwordHash in JSON
 userSchema.set('toJSON', {
   transform: (doc, ret) => {
     delete ret.password;
+    delete ret.passwordHash;
     return ret;
   },
 });

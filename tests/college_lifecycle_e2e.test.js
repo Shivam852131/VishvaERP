@@ -55,6 +55,28 @@ test('User schema supports Super Admin, College Admin, Faculty, Student, Parent'
   }
 });
 
+test('User schema supports mobile passwordHash and mobile role aliases', async () => {
+  const User = require('../backend/models/User');
+  const bcrypt = require('bcryptjs');
+  const rawPass = 'MobileAppPass@123';
+  const hashed = await bcrypt.hash(rawPass, 10);
+
+  // User created by mobile backend (stores passwordHash and role super_admin / college_admin)
+  const mobileUser = new User({
+    name: 'Mobile Created Student',
+    email: 'mobilestudent@techuniversity.edu',
+    passwordHash: hashed,
+    role: 'college_admin',
+    status: 'active',
+  });
+  assert.strictEqual(mobileUser.role, 'college_admin');
+  assert.strictEqual(mobileUser.status, 'active');
+  const matches = await mobileUser.matchPassword(rawPass);
+  assert.strictEqual(matches, true, 'Web must authenticate password against mobile-created passwordHash');
+  const wrongMatch = await mobileUser.matchPassword('WrongPass');
+  assert.strictEqual(wrongMatch, false);
+});
+
 // ── 3. Academic Structure & Curricula ────────────────────────────────────────
 console.log('\n[3/8] Verifying Academic Hierarchy (Courses, Subjects, Timetable)...');
 

@@ -210,16 +210,16 @@ const login = asyncHandler(async (req, res) => {
     return res.status(429).json({ success: false, message: `Account locked due to too many failed attempts. Try again in ${remainingMinutes} minutes.` });
   }
 
-  const user = await User.findOne({ email }).select('+password');
+  const user = await User.findOne({ email }).select('+password +passwordHash');
   if (!user) {
     return res.status(401).json({ success: false, message: 'Invalid credentials' });
   }
 
-  if (!user.isActive) {
-    return res.status(401).json({ success: false, message: 'Account has been deactivated' });
+  if (user.isActive === false || user.status === 'suspended') {
+    return res.status(401).json({ success: false, message: 'Account has been deactivated or suspended' });
   }
 
-  if (!user.password || typeof password !== 'string' || !password.trim()) {
+  if ((!user.password && !user.passwordHash) || typeof password !== 'string' || !password.trim()) {
     return res.status(401).json({ success: false, message: 'Invalid credentials' });
   }
 
