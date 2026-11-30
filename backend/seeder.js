@@ -14,8 +14,16 @@ const Timetable = require('./models/Timetable');
 const Assignment = require('./models/Assignment');
 const Notice = require('./models/Notice');
 const { Book } = require('./models/Library');
-const Hostel = require('./models/Hostel');
-const { Room } = require('./models/Hostel');
+const {
+  Hostel,
+  Room,
+  Bed,
+  HostelApplication,
+  HostelOutpass,
+  HostelVisitor,
+  MessMenu,
+} = require('./models/Hostel');
+const PaymentConfig = require('./models/PaymentConfig');
 const TransportRoute = require('./models/Transport');
 const PlatformSetting = require('./models/PlatformSetting');
 const QuestionBank = require('./models/QuestionBank');
@@ -243,6 +251,187 @@ async function seed() {
     }
   } catch (e) { console.log('   (question bank/quiz seed skipped: ' + e.message + ')'); }
   console.log('   ' + seededQuestions + ' questions' + (seededQuiz ? ', 1 published quiz (' + seededQuiz.questionCount + ' Qs)' : ''));
+
+  // 14. Hostel Management Domain (Hostels, Rooms, Beds, Outpasses, Visitors & Mess Menu)
+  console.log('14. Creating comprehensive hostel sample data...');
+  try {
+    const boysHostel = await Hostel.create({
+      collegeId: college._id,
+      name: 'Kaveri Boys Hostel (Block A)',
+      type: 'boys',
+      blockCode: 'BLK-A',
+      totalRooms: 20,
+      facilities: ['WiFi', 'Power Backup', 'Mess', 'Gym', 'Hot Water'],
+      wardenContact: { name: 'Mr. Ramesh Shinde', phone: '+91-9876543230' },
+      isActive: true,
+    });
+
+    const girlsHostel = await Hostel.create({
+      collegeId: college._id,
+      name: 'Ganga Girls Hostel (Block B)',
+      type: 'girls',
+      blockCode: 'BLK-B',
+      totalRooms: 20,
+      facilities: ['WiFi', 'Power Backup', 'Mess', 'CCTV', 'Hot Water', 'Study Room'],
+      wardenContact: { name: 'Mrs. Vandana Patil', phone: '+91-9876543231' },
+      isActive: true,
+    });
+
+    // Rooms with beds and initial occupants
+    const room101Boys = await Room.create({
+      collegeId: college._id,
+      hostelId: boysHostel._id,
+      roomNumber: 'A-101',
+      floor: 1,
+      capacity: 2,
+      occupants: [students[0]._id, students[2]._id],
+      status: 'occupied',
+      rent: 4500,
+      roomType: 'double',
+      amenities: ['Attached Washroom', 'Balcony', 'Study Table'],
+    });
+
+    const room101Girls = await Room.create({
+      collegeId: college._id,
+      hostelId: girlsHostel._id,
+      roomNumber: 'B-101',
+      floor: 1,
+      capacity: 2,
+      occupants: [students[1]._id, students[3]._id],
+      status: 'occupied',
+      rent: 4500,
+      roomType: 'double',
+      amenities: ['Attached Washroom', 'Study Table', 'Air Conditioner'],
+    });
+
+    // Bed Inventory
+    await Bed.insertMany([
+      { collegeId: college._id, hostelId: boysHostel._id, roomId: room101Boys._id, bedNumber: 'Bed-1', occupantId: students[0]._id, status: 'occupied' },
+      { collegeId: college._id, hostelId: boysHostel._id, roomId: room101Boys._id, bedNumber: 'Bed-2', occupantId: students[2]._id, status: 'occupied' },
+      { collegeId: college._id, hostelId: girlsHostel._id, roomId: room101Girls._id, bedNumber: 'Bed-1', occupantId: students[1]._id, status: 'occupied' },
+      { collegeId: college._id, hostelId: girlsHostel._id, roomId: room101Girls._id, bedNumber: 'Bed-2', occupantId: students[3]._id, status: 'occupied' },
+    ]);
+
+    // Hostel Admission Applications
+    await HostelApplication.insertMany([
+      {
+        collegeId: college._id,
+        studentId: students[4]._id,
+        hostelId: boysHostel._id,
+        preference: 'A-Block double room',
+        status: 'pending',
+      },
+      {
+        collegeId: college._id,
+        studentId: students[5]._id,
+        hostelId: girlsHostel._id,
+        preference: 'B-Block AC double room',
+        status: 'approved',
+        reviewedBy: ca._id,
+        decisionDate: new Date(),
+      },
+    ]);
+
+    // Hostel Outpasses
+    await HostelOutpass.insertMany([
+      {
+        collegeId: college._id,
+        hostelId: boysHostel._id,
+        studentId: students[0]._id,
+        outTime: new Date(Date.now() - 3600000 * 5),
+        expectedReturnTime: new Date(Date.now() + 3600000 * 24),
+        reason: 'Weekend home visit with parent approval',
+        status: 'approved',
+        approvedBy: ca._id,
+      },
+      {
+        collegeId: college._id,
+        hostelId: girlsHostel._id,
+        studentId: students[1]._id,
+        outTime: new Date(),
+        expectedReturnTime: new Date(Date.now() + 3600000 * 4),
+        reason: 'Academic project group study at library',
+        status: 'pending',
+      },
+    ]);
+
+    // Hostel Visitors
+    await HostelVisitor.insertMany([
+      {
+        collegeId: college._id,
+        hostelId: boysHostel._id,
+        studentId: students[0]._id,
+        visitorName: 'Mr. Rohit Sharma',
+        visitorPhone: '+91-9876543215',
+        relationship: 'Father',
+        purpose: 'Semester fee discussion & semester book delivery',
+        entryTime: new Date(Date.now() - 7200000),
+      },
+    ]);
+
+    // Dynamic Mess Menu
+    await MessMenu.create({
+      collegeId: college._id,
+      hostelId: boysHostel._id,
+      schedule: {
+        breakfast: { label: 'Breakfast', time: '7:30 - 9:00 AM', items: ['Idli Sambar', 'Poha & Hot Tea', 'Bread Butter Jam', 'Boiled Eggs / Toast'], icon: '🌅' },
+        lunch: { label: 'Lunch', time: '12:30 - 2:00 PM', items: ['Steamed Rice', 'Dal Tadka', 'Paneer Butter Masala', 'Warm Chapatis', 'Curd Rice & Pickle'], icon: '☀️' },
+        snacks: { label: 'Snacks', time: '4:30 - 5:30 PM', items: ['Crispy Samosa & Mint Chutney', 'Filter Coffee / Masala Tea', 'Biscuits'], icon: '🍵' },
+        dinner: { label: 'Dinner', time: '7:30 - 9:00 PM', items: ['Veg Dum Biryani with Raita', 'Jeera Rice & Rajma', 'Tandoori Roti', 'Gulab Jamun'], icon: '🌙' },
+      },
+      updatedBy: ca._id,
+    });
+    console.log('   2 hostels, 2 occupied rooms, 4 beds, outpasses, applications, visitors, and dynamic mess menu');
+  } catch (e) {
+    console.log('   (hostel seed skipped: ' + e.message + ')');
+  }
+
+  // 15. Transport Routes & Digital Passes
+  console.log('15. Creating transport fleet & digital transit passes...');
+  try {
+    const route1 = await TransportRoute.create({
+      collegeId: college._id,
+      routeName: 'Route 101 - Koramangala to Campus',
+      routeCode: 'R101',
+      busNumber: 'KA-01-A-1001',
+      driverName: 'Suresh Patil',
+      driverPhone: '+91-9876543280',
+      capacity: 40,
+      enrolledStudents: [students[0]._id, students[1]._id],
+      stops: [
+        { stopName: 'Koramangala Water Tank', sequence: 1, pickupTime: '07:30 AM', dropTime: '05:30 PM' },
+        { stopName: 'HSR Layout 5th Sector', sequence: 2, pickupTime: '07:50 AM', dropTime: '05:10 PM' },
+        { stopName: 'Campus Main Gate', sequence: 3, pickupTime: '08:30 AM', dropTime: '04:30 PM' },
+      ],
+      passes: [
+        { studentId: students[0]._id, passNumber: 'PASS-R101-0001', stopName: 'Koramangala Water Tank', feePaid: true, status: 'active', issueDate: new Date(), expiryDate: new Date(Date.now() + 180 * 86400000), qrCode: 'PASS:R101:0001' },
+      ],
+      status: 'active',
+    });
+    console.log('   1 transport route with digital bus pass issued');
+  } catch (e) {
+    console.log('   (transport seed skipped: ' + e.message + ')');
+  }
+
+  // 16. Encrypted College Razorpay Payment Gateway Config
+  console.log('16. Configuring encrypted college-level Razorpay gateway...');
+  try {
+    await PaymentConfig.findOneAndUpdate(
+      { collegeId: college._id },
+      {
+        collegeId: college._id,
+        keyId: 'rzp_test_techuniv01',
+        keySecret: 'sec_live_sampleCollegeTopSecretKey9988',
+        webhookSecret: 'whsec_sampleCollegeWebhookSecret1234',
+        mode: 'test',
+        status: 'active',
+      },
+      { upsert: true, new: true, setDefaultsOnInsert: true }
+    );
+    console.log('   Encrypted college Razorpay credentials saved to PaymentConfig');
+  } catch (e) {
+    console.log('   (payment config seed skipped: ' + e.message + ')');
+  }
 
   college.totalStudents = students.length;
   college.totalFaculty = faculty.length;

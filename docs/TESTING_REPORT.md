@@ -5,20 +5,31 @@ Testing in Vishva ERP spans unit testing, security hardening verification, tenan
 
 ```mermaid
 flowchart TD
-    Suite[Vishva ERP Test Strategy]
-    Suite --> S1[Security Hardening Suite\n74 Assertions - 100% Pass]
-    Suite --> S2[Phase 2 Implementation Suite\n11 Assertions - 100% Pass]
+    Suite[Vishva ERP Unified Test Battery - 95 Assertions]
+    Suite --> S1[Security Hardening Suite 1\n11 Assertions - 100% Pass]
+    Suite --> S2[Security Hardening Suite 2\n38 Assertions - 100% Pass]
     Suite --> S3[Frontend Guard & CSP Suite\n25 Assertions - 100% Pass]
-    Suite --> S4[Syntax & Node AST Checks\n11 Files - 0 Errors]
+    Suite --> S4[Phase 2 Verification Suite\n11 Assertions - 100% Pass]
+    Suite --> S5[College Lifecycle E2E Suite\n10 Assertions - 100% Pass]
 ```
 
 ---
 
 ## 2. Test Execution Results
 
-### 2.1 Phase 2 Implementation Verification Suite
-- **Command**: `node "vishva erp/tests/phase2_verification.test.js"`
-- **Result**: **11/11 Passed (100%)**
+### 2.1 Unified Battery Summary (`npm test`)
+- **Total Test Suites**: 5
+- **Total Assertions**: 95
+- **Passed**: 95 (100%)
+- **Failed**: 0 (0%)
+
+| Test Suite | Focus Area | Assertions | Result |
+| :--- | :--- | :---: | :---: |
+| `tests/security_verification.js` | Bcrypt, JWT tokens, reset hashing, NoSQL injection, file deletion | 11 | **11/11 PASS (100%)** |
+| `tests/security_hardening.test.js`| Prototype pollution, MIME checks, ReDoS, IDOR, CSV sanitization | 38 | **38/38 PASS (100%)** |
+| `tests/frontend_security.test.js` | XSS escaping, open redirect guards, JWT expiration, CSP headers | 25 | **25/25 PASS (100%)** |
+| `tests/phase2_verification.test.js`| SEC-01 tenant guard, PRIV-01 roommate privacy, PAY-01 AES-256 vault, CONC-01 atomic beds | 11 | **11/11 PASS (100%)** |
+| `tests/college_lifecycle_e2e.test.js`| Complete 5 personas, academic hierarchy, GPS attendance, exams, hostels, transport | 10 | **10/10 PASS (100%)** |
 
 | Test Case | Domain | Assertion | Status |
 | :--- | :--- | :--- | :---: |
