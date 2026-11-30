@@ -129,12 +129,23 @@ const hostelVisitorSchema = new mongoose.Schema({
 
 hostelVisitorSchema.index({ collegeId: 1, hostelId: 1, entryTime: -1 });
 
+// Dynamic Mess Menu Schema
+const messMenuSchema = new mongoose.Schema({
+  collegeId: { type: mongoose.Schema.Types.ObjectId, ref: 'College', required: true, index: true },
+  hostelId: { type: mongoose.Schema.Types.ObjectId, ref: 'Hostel' },
+  schedule: { type: Object, required: true },
+  updatedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+}, { timestamps: true });
+
+messMenuSchema.index({ collegeId: 1, hostelId: 1 });
+
 const Hostel = mongoose.model('Hostel', hostelSchema);
 const Room = mongoose.model('Room', roomSchema);
 const Bed = mongoose.model('Bed', bedSchema);
 const HostelApplication = mongoose.model('HostelApplication', hostelApplicationSchema);
 const HostelOutpass = mongoose.model('HostelOutpass', hostelOutpassSchema);
 const HostelVisitor = mongoose.model('HostelVisitor', hostelVisitorSchema);
+const MessMenu = mongoose.model('MessMenu', messMenuSchema);
 
 module.exports = {
   Hostel,
@@ -143,4 +154,5 @@ module.exports = {
   HostelApplication,
   HostelOutpass,
   HostelVisitor,
+  MessMenu,
 };

@@ -1,5 +1,5 @@
 const asyncHandler = require('../middleware/asyncHandler');
-const { Hostel, Room, Bed, HostelApplication, HostelOutpass, HostelVisitor } = require('../models/Hostel');
+const { Hostel, Room, Bed, HostelApplication, HostelOutpass, HostelVisitor, MessMenu } = require('../models/Hostel');
 const TransportRoute = require('../models/Transport');
 const User = require('../models/User');
 const { emitDataChange } = require('../utils/realtime');
@@ -1045,11 +1045,46 @@ const reviewHostelOutpass = asyncHandler(async (req, res) => {
   res.json({ success: true, outpass });
 });
 
+const DEFAULT_MESS_MENU = {
+  breakfast: { label: 'Breakfast', time: '7:30 - 9:00 AM', items: ['Poha & Hot Tea', 'Bread Butter Jam', 'Cornflakes & Milk', 'Idli Sambar', 'Boiled Eggs / Toast'], icon: '🌅' },
+  lunch: { label: 'Lunch', time: '12:30 - 2:00 PM', items: ['Steamed Rice, Dal Tadka, Aloo Gobi', 'Warm Chapatis, Paneer Butter Masala', 'Curd Rice, Papad & Pickle', 'Seasonal Salad'], icon: '☀️' },
+  snacks: { label: 'Snacks', time: '4:30 - 5:30 PM', items: ['Crispy Samosa & Mint Chutney', 'Biscuits & Filter Coffee/Tea', 'Assorted Pakoras'], icon: '🍵' },
+  dinner: { label: 'Dinner', time: '7:30 - 9:00 PM', items: ['Jeera Rice, Punjabi Rajma', 'Tandoori Roti, Chicken Curry / Shahi Paneer', 'Veg Dum Biryani with Raita', 'Sweet: Gulab Jamun'], icon: '🌙' },
+};
+
+// @desc    Get dynamic mess menu for college
+// @route   GET /api/hostels/mess-menu
+const getMessMenu = asyncHandler(async (req, res) => {
+  const collegeId = req.collegeId || req.user.collegeId;
+  const menu = await MessMenu.findOne({ collegeId });
+  if (!menu) {
+    return res.json({ success: true, menu: DEFAULT_MESS_MENU, isCustom: false });
+  }
+  res.json({ success: true, menu: menu.schedule, isCustom: true });
+});
+
+// @desc    Update dynamic mess menu for college
+// @route   PUT /api/hostels/mess-menu
+const updateMessMenu = asyncHandler(async (req, res) => {
+  const collegeId = req.collegeId || req.user.collegeId;
+  const { schedule } = req.body;
+  if (!schedule || typeof schedule !== 'object') {
+    return res.status(400).json({ success: false, message: 'Valid schedule object is required' });
+  }
+  const menu = await MessMenu.findOneAndUpdate(
+    { collegeId },
+    { $set: { schedule, updatedBy: req.user._id } },
+    { upsert: true, new: true, setDefaultsOnInsert: true }
+  );
+  emitDataChange(collegeId, 'hostel', 'update', { type: 'mess_menu' });
+  res.json({ success: true, message: 'Mess menu updated successfully', menu });
+});
+
 module.exports = {
   // Hostel
   addHostel, getHostels, getHostelById, updateHostel, deleteHostel,
   // Room
-  addRoom, getRooms, updateRoom, deleteRoom, allocateRoom, deallocateRoom, transferRoom, addRoomMaintenance, getMyHostel, applyHostelAdmission, getHostelApplications, reviewHostelApplication, requestHostelOutpass, getHostelOutpasses, reviewHostelOutpass,
+  addRoom, getRooms, updateRoom, deleteRoom, allocateRoom, deallocateRoom, transferRoom, addRoomMaintenance, getMyHostel, applyHostelAdmission, getHostelApplications, reviewHostelApplication, requestHostelOutpass, getHostelOutpasses, reviewHostelOutpass, getMessMenu, updateMessMenu,
   // Transport
   addRoute, getRoutes, getRouteById, updateRoute, deleteRoute,
   enrollStudent, unenrollStudent, updateGPSLocation, getLiveGPS, getLiveFleet, getMyTransport, getMyPass,

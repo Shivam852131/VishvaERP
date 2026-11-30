@@ -131,6 +131,15 @@ test('Mobile campus.js allocates to studentId parameter and includes atomic occu
   assert(campusSource.includes('targetStudentId'), 'Must resolve targetStudentId from body');
   assert(campusSource.includes('$expr'), 'Must check capacity atomically via $expr');
   assert(campusSource.includes('/hostels/:id/deallocate'), 'Must support /hostels/:id/deallocate route');
+  assert(campusSource.includes('/hostel/mess-menu'), 'Must support dynamic /hostel/mess-menu endpoint');
+});
+
+test('Web logisticsController and Hostel model export dynamic MessMenu capabilities', () => {
+  const { MessMenu } = require('../backend/models/Hostel');
+  assert(typeof MessMenu === 'function', 'MessMenu model must be exported');
+  const logistics = require('../backend/controllers/logisticsController');
+  assert(typeof logistics.getMessMenu === 'function', 'getMessMenu must be exported');
+  assert(typeof logistics.updateMessMenu === 'function', 'updateMessMenu must be exported');
 });
 
 console.log('\n===============================================================');

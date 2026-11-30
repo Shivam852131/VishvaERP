@@ -22,12 +22,19 @@ const {
   requestHostelOutpass,
   getHostelOutpasses,
   reviewHostelOutpass,
+  getMessMenu,
+  updateMessMenu,
 } = require('../controllers/logisticsController');
 
 const router = express.Router();
 
 router.use(protect);
 router.use(sameCollege);
+
+// Dynamic Mess Menu
+router.route('/mess-menu')
+  .get(authorize('collegeAdmin', 'superadmin', 'student', 'faculty', 'parent'), getMessMenu)
+  .put(authorize('collegeAdmin', 'superadmin'), updateMessMenu);
 
 // Student self-service
 router.get('/my-hostel', authorize('student'), getMyHostel);
