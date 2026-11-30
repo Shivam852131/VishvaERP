@@ -277,6 +277,7 @@ app.use('/api/exams', require('./routes/exam'));
 app.use('/api/assignments', require('./routes/assignment'));
 app.use('/api/timetable', require('./routes/timetable'));
 app.use('/api/fees', require('./routes/fee'));
+app.use('/api/payment-config', require('./routes/paymentConfig'));
 app.use('/api/ai', require('./routes/ai'));
 app.use('/api/leave', require('./routes/leave'));
 app.use('/api/hr', require('./routes/leave'));

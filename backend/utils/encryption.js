@@ -5,12 +5,13 @@ const IV_LENGTH = 16;
 const TAG_LENGTH = 16;
 
 function deriveKey(secret) {
-  return crypto.scryptSync(secret, 'vishva-erp-salt', 32);
+  const masterSecret = secret || process.env.PAYMENT_ENCRYPTION_KEY || process.env.JWT_SECRET || 'vishva-erp-default-secret-key-32b';
+  return crypto.scryptSync(masterSecret, 'vishva-erp-salt', 32);
 }
 
 function encrypt(text, secret) {
   if (!text) return '';
-  const key = deriveKey(secret || process.env.JWT_SECRET);
+  const key = deriveKey(secret);
   const iv = crypto.randomBytes(IV_LENGTH);
   const cipher = crypto.createCipheriv(ALGORITHM, key, iv);
   let encrypted = cipher.update(text, 'utf8', 'hex');
@@ -22,7 +23,7 @@ function encrypt(text, secret) {
 function decrypt(encryptedText, secret) {
   if (!encryptedText) return '';
   try {
-    const key = deriveKey(secret || process.env.JWT_SECRET);
+    const key = deriveKey(secret);
     const parts = encryptedText.split(':');
     if (parts.length !== 3) return encryptedText;
     const iv = Buffer.from(parts[0], 'hex');

@@ -53,7 +53,94 @@ roomSchema.index({ hostelId: 1, roomNumber: 1 }, { unique: true });
 roomSchema.index({ collegeId: 1 });
 roomSchema.index({ collegeId: 1, status: 1 });
 
+const bedSchema = new mongoose.Schema({
+  collegeId: { type: mongoose.Schema.Types.ObjectId, ref: 'College', required: true },
+  hostelId: { type: mongoose.Schema.Types.ObjectId, ref: 'Hostel', required: true },
+  roomId: { type: mongoose.Schema.Types.ObjectId, ref: 'Room', required: true },
+  bedNumber: { type: String, required: true },
+  status: {
+    type: String,
+    enum: ['available', 'occupied', 'maintenance', 'blocked'],
+    default: 'available',
+  },
+  currentStudentId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+  allocatedAt: { type: Date, default: null },
+}, { timestamps: true });
+
+bedSchema.index({ roomId: 1, bedNumber: 1 }, { unique: true });
+bedSchema.index({ collegeId: 1, status: 1 });
+bedSchema.index({ currentStudentId: 1 });
+
+const hostelApplicationSchema = new mongoose.Schema({
+  collegeId: { type: mongoose.Schema.Types.ObjectId, ref: 'College', required: true },
+  studentId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+  hostelId: { type: mongoose.Schema.Types.ObjectId, ref: 'Hostel', required: true },
+  requestedRoomType: { type: String, default: 'double' },
+  emergencyContact: {
+    name: String,
+    relation: String,
+    phone: String,
+  },
+  status: {
+    type: String,
+    enum: ['pending', 'approved', 'waitlisted', 'rejected', 'cancelled'],
+    default: 'pending',
+  },
+  reviewReason: { type: String, default: '' },
+  reviewedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+  decisionDate: { type: Date, default: null },
+}, { timestamps: true });
+
+hostelApplicationSchema.index({ collegeId: 1, studentId: 1, status: 1 });
+hostelApplicationSchema.index({ hostelId: 1, status: 1 });
+
+const hostelOutpassSchema = new mongoose.Schema({
+  collegeId: { type: mongoose.Schema.Types.ObjectId, ref: 'College', required: true },
+  studentId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+  hostelId: { type: mongoose.Schema.Types.ObjectId, ref: 'Hostel', required: true },
+  roomId: { type: mongoose.Schema.Types.ObjectId, ref: 'Room' },
+  reason: { type: String, required: true },
+  outTime: { type: Date, required: true },
+  expectedReturnTime: { type: Date, required: true },
+  actualReturnTime: { type: Date, default: null },
+  status: {
+    type: String,
+    enum: ['pending', 'approved', 'rejected', 'completed', 'overdue'],
+    default: 'pending',
+  },
+  approvedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+  remarks: { type: String, default: '' },
+}, { timestamps: true });
+
+hostelOutpassSchema.index({ collegeId: 1, studentId: 1, status: 1 });
+hostelOutpassSchema.index({ hostelId: 1, status: 1 });
+
+const hostelVisitorSchema = new mongoose.Schema({
+  collegeId: { type: mongoose.Schema.Types.ObjectId, ref: 'College', required: true },
+  hostelId: { type: mongoose.Schema.Types.ObjectId, ref: 'Hostel', required: true },
+  studentId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+  visitorName: { type: String, required: true },
+  visitorPhone: { type: String, required: true },
+  relationship: { type: String, required: true },
+  entryTime: { type: Date, default: Date.now },
+  exitTime: { type: Date, default: null },
+  purpose: { type: String, default: 'General visit' },
+}, { timestamps: true });
+
+hostelVisitorSchema.index({ collegeId: 1, hostelId: 1, entryTime: -1 });
+
 const Hostel = mongoose.model('Hostel', hostelSchema);
 const Room = mongoose.model('Room', roomSchema);
+const Bed = mongoose.model('Bed', bedSchema);
+const HostelApplication = mongoose.model('HostelApplication', hostelApplicationSchema);
+const HostelOutpass = mongoose.model('HostelOutpass', hostelOutpassSchema);
+const HostelVisitor = mongoose.model('HostelVisitor', hostelVisitorSchema);
 
-module.exports = { Hostel, Room };
+module.exports = {
+  Hostel,
+  Room,
+  Bed,
+  HostelApplication,
+  HostelOutpass,
+  HostelVisitor,
+};

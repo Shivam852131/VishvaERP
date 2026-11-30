@@ -12,6 +12,8 @@ const {
   confirmRazorpayPayment,
   getRazorpay,
   getRazorpayKeyId,
+  getCollegeRazorpay,
+  getCollegeRazorpayKeyId,
   verifyRazorpaySignature,
 } = require('../services/razorpayService');
 
@@ -486,14 +488,14 @@ const createFeeOrder = asyncHandler(async (req, res) => {
 
   if (!isSandbox) {
     try {
-      const razorpayInstance = getRazorpay();
+      const razorpayInstance = await getCollegeRazorpay(fee.collegeId || req.user.collegeId);
       order = await razorpayInstance.orders.create({
         amount: amountInPaise,
         currency: 'INR',
         receipt: `fee_${Date.now()}_${String(fee._id).slice(-8)}`,
-        notes: { feeId: String(fee._id), collegeId: String(req.user.collegeId) },
+        notes: { feeId: String(fee._id), collegeId: String(fee.collegeId || req.user.collegeId) },
       });
-      key = getRazorpayKeyId();
+      key = await getCollegeRazorpayKeyId(fee.collegeId || req.user.collegeId);
     } catch (err) {
       isSandbox = true;
     }
@@ -610,6 +612,7 @@ const verifyFeePayment = asyncHandler(async (req, res) => {
     paymentId: razorpayPaymentId,
     expectedAmount: paidAmount,
     currency: payment.currency || 'INR',
+    collegeId: fee.collegeId || req.user.collegeId,
   });
 
   if (razorpayPayment.status !== 'captured') {
@@ -707,14 +710,14 @@ const createInstallmentOrder = asyncHandler(async (req, res) => {
 
   if (!isSandbox) {
     try {
-      const razorpayInstance = getRazorpay();
+      const razorpayInstance = await getCollegeRazorpay(fee.collegeId || req.user.collegeId);
       order = await razorpayInstance.orders.create({
         amount: amountInPaise,
         currency: 'INR',
         receipt: `inst_${Date.now()}_${String(fee._id).slice(-8)}_${installment.installmentNumber}`,
-        notes: { feeId: String(fee._id), installmentId: String(installment._id), installmentNumber: installment.installmentNumber },
+        notes: { feeId: String(fee._id), installmentId: String(installment._id), installmentNumber: installment.installmentNumber, collegeId: String(fee.collegeId || req.user.collegeId) },
       });
-      key = getRazorpayKeyId();
+      key = await getCollegeRazorpayKeyId(fee.collegeId || req.user.collegeId);
     } catch (err) {
       isSandbox = true;
     }

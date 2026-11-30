@@ -1,13 +1,15 @@
 const crypto = require('crypto');
+const PaymentConfig = require('../models/PaymentConfig');
 
-let razorpay;
+let platformRazorpay;
+const collegeRazorpayClients = new Map();
 
-function getRazorpayConfig() {
-  const keyId = process.env.RAZORPAY_KEY_ID;
-  const keySecret = process.env.RAZORPAY_KEY_SECRET;
+function getPlatformRazorpayConfig() {
+  const keyId = process.env.PLATFORM_RAZORPAY_KEY_ID || process.env.RAZORPAY_KEY_ID;
+  const keySecret = process.env.PLATFORM_RAZORPAY_KEY_SECRET || process.env.RAZORPAY_KEY_SECRET;
 
   if (!keyId || !keySecret) {
-    const error = new Error('Razorpay payment gateway is not configured');
+    const error = new Error('Platform Razorpay payment gateway is not configured');
     error.statusCode = 503;
     throw error;
   }
@@ -15,21 +17,66 @@ function getRazorpayConfig() {
   return { keyId, keySecret };
 }
 
+function getRazorpayConfig() {
+  return getPlatformRazorpayConfig();
+}
+
 function getRazorpayKeyId() {
-  return getRazorpayConfig().keyId;
+  return getPlatformRazorpayConfig().keyId;
 }
 
 function getRazorpay() {
-  if (!razorpay) {
+  if (!platformRazorpay) {
     const Razorpay = require('razorpay');
-    const { keyId, keySecret } = getRazorpayConfig();
-    razorpay = new Razorpay({ key_id: keyId, key_secret: keySecret });
+    const { keyId, keySecret } = getPlatformRazorpayConfig();
+    platformRazorpay = new Razorpay({ key_id: keyId, key_secret: keySecret });
   }
-  return razorpay;
+  return platformRazorpay;
 }
 
-function verifyRazorpaySignature(orderId, paymentId, signature) {
-  const { keySecret } = getRazorpayConfig();
+async function getCollegeRazorpayConfig(collegeId) {
+  if (!collegeId) {
+    return getPlatformRazorpayConfig();
+  }
+
+  const config = await PaymentConfig.findOne({ collegeId, status: 'active' });
+  if (config) {
+    const secrets = config.getDecryptedSecrets();
+    if (secrets.keyId && secrets.keySecret) {
+      return {
+        keyId: secrets.keyId,
+        keySecret: secrets.keySecret,
+        webhookSecret: secrets.webhookSecret,
+        isCollegeSpecific: true,
+      };
+    }
+  }
+
+  // Backward-compatibility fallback to platform credentials if college has not configured custom gateway
+  return { ...getPlatformRazorpayConfig(), isCollegeSpecific: false };
+}
+
+async function getCollegeRazorpayKeyId(collegeId) {
+  const config = await getCollegeRazorpayConfig(collegeId);
+  return config.keyId;
+}
+
+async function getCollegeRazorpay(collegeId) {
+  const config = await getCollegeRazorpayConfig(collegeId);
+  const cacheKey = `${config.keyId}:${config.keySecret}`;
+  
+  if (collegeRazorpayClients.has(cacheKey)) {
+    return collegeRazorpayClients.get(cacheKey);
+  }
+
+  const Razorpay = require('razorpay');
+  const client = new Razorpay({ key_id: config.keyId, key_secret: config.keySecret });
+  collegeRazorpayClients.set(cacheKey, client);
+  return client;
+}
+
+function verifyRazorpaySignature(orderId, paymentId, signature, secret) {
+  const keySecret = secret || getPlatformRazorpayConfig().keySecret;
   if (!orderId || !paymentId || !signature || !/^[a-f0-9]{64}$/i.test(signature)) {
     return false;
   }
@@ -44,8 +91,13 @@ function verifyRazorpaySignature(orderId, paymentId, signature) {
   return expected.length === actual.length && crypto.timingSafeEqual(expected, actual);
 }
 
+async function verifyCollegeRazorpaySignature(orderId, paymentId, signature, collegeId) {
+  const config = await getCollegeRazorpayConfig(collegeId);
+  return verifyRazorpaySignature(orderId, paymentId, signature, config.keySecret);
+}
+
 function getRazorpayWebhookSecret() {
-  const secret = process.env.RAZORPAY_WEBHOOK_SECRET;
+  const secret = process.env.PLATFORM_RAZORPAY_WEBHOOK_SECRET || process.env.RAZORPAY_WEBHOOK_SECRET;
   if (!secret) {
     const error = new Error('Razorpay webhook secret is not configured');
     error.statusCode = 503;
@@ -54,8 +106,8 @@ function getRazorpayWebhookSecret() {
   return secret;
 }
 
-function verifyRazorpayWebhookSignature(rawBody, signature) {
-  const webhookSecret = getRazorpayWebhookSecret();
+function verifyRazorpayWebhookSignature(rawBody, signature, secret) {
+  const webhookSecret = secret || getRazorpayWebhookSecret();
   if (!rawBody || !signature || !/^[a-f0-9]{64}$/i.test(signature)) {
     return false;
   }
@@ -70,19 +122,27 @@ function verifyRazorpayWebhookSignature(rawBody, signature) {
   return expected.length === actual.length && crypto.timingSafeEqual(expected, actual);
 }
 
-async function fetchRazorpayOrder(orderId) {
+async function verifyCollegeWebhookSignature(rawBody, signature, collegeId) {
+  const config = await getCollegeRazorpayConfig(collegeId);
+  return verifyRazorpayWebhookSignature(rawBody, signature, config.webhookSecret || config.keySecret);
+}
+
+async function fetchRazorpayOrder(orderId, collegeId = null) {
   if (!orderId) return null;
-  return getRazorpay().orders.fetch(orderId);
+  const client = collegeId ? await getCollegeRazorpay(collegeId) : getRazorpay();
+  return client.orders.fetch(orderId);
 }
 
-async function fetchRazorpayPayment(paymentId) {
+async function fetchRazorpayPayment(paymentId, collegeId = null) {
   if (!paymentId) return null;
-  return getRazorpay().payments.fetch(paymentId);
+  const client = collegeId ? await getCollegeRazorpay(collegeId) : getRazorpay();
+  return client.payments.fetch(paymentId);
 }
 
-async function captureRazorpayPayment(paymentId, amountInPaise, currency) {
+async function captureRazorpayPayment(paymentId, amountInPaise, currency = 'INR', collegeId = null) {
   if (!paymentId) return null;
-  return getRazorpay().payments.capture(paymentId, amountInPaise, currency || 'INR');
+  const client = collegeId ? await getCollegeRazorpay(collegeId) : getRazorpay();
+  return client.payments.capture(paymentId, amountInPaise, currency);
 }
 
 function toLocalPaymentStatus(status) {
@@ -98,11 +158,12 @@ async function confirmRazorpayPayment(options) {
     paymentId,
     expectedAmount,
     currency = 'INR',
+    collegeId = null,
   } = options || {};
 
   const [order, fetchedPayment] = await Promise.all([
-    fetchRazorpayOrder(orderId),
-    fetchRazorpayPayment(paymentId),
+    fetchRazorpayOrder(orderId, collegeId),
+    fetchRazorpayPayment(paymentId, collegeId),
   ]);
 
   if (!fetchedPayment) {
@@ -134,7 +195,7 @@ async function confirmRazorpayPayment(options) {
 
   let payment = fetchedPayment;
   if (payment.status === 'authorized') {
-    payment = await captureRazorpayPayment(paymentId, expectedAmountInPaise || Number(payment.amount || 0), currency);
+    payment = await captureRazorpayPayment(paymentId, expectedAmountInPaise || Number(payment.amount || 0), currency, collegeId);
   }
 
   return {
@@ -151,7 +212,12 @@ module.exports = {
   fetchRazorpayPayment,
   getRazorpay,
   getRazorpayKeyId,
+  getCollegeRazorpay,
+  getCollegeRazorpayKeyId,
+  getCollegeRazorpayConfig,
   toLocalPaymentStatus,
   verifyRazorpaySignature,
+  verifyCollegeRazorpaySignature,
   verifyRazorpayWebhookSignature,
+  verifyCollegeWebhookSignature,
 };

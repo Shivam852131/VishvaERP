@@ -1,5 +1,5 @@
 const asyncHandler = require('../middleware/asyncHandler');
-const { Hostel, Room } = require('../models/Hostel');
+const { Hostel, Room, Bed, HostelApplication, HostelOutpass, HostelVisitor } = require('../models/Hostel');
 const TransportRoute = require('../models/Transport');
 const User = require('../models/User');
 const { emitDataChange } = require('../utils/realtime');
@@ -220,26 +220,47 @@ const allocateRoom = asyncHandler(async (req, res) => {
     return res.status(400).json({ success: false, message: `Room ${room.roomNumber} is at maximum capacity (${room.capacity} beds)` });
   }
 
-  // Remove student from any other currently allocated room in the college
+  // Remove student from any other currently allocated room in the college before assigning
   await Room.updateMany(
     { collegeId: req.user.collegeId, occupants: student._id },
     { $pull: { occupants: student._id }, $set: { status: 'available' } }
   );
 
-  room.occupants.push(student._id);
-  if (room.occupants.length >= room.capacity) {
-    room.status = 'occupied';
-  }
-  await room.save();
+  // Atomic conditional update: only add student if capacity has not been reached (CONC-01)
+  const updatedRoom = await Room.findOneAndUpdate(
+    {
+      _id: room._id,
+      collegeId: req.user.collegeId,
+      $expr: { $lt: [{ $size: '$occupants' }, '$capacity'] },
+      occupants: { $ne: student._id },
+    },
+    {
+      $addToSet: { occupants: student._id },
+    },
+    { new: true }
+  );
 
-  logAudit(req, 'update', 'hostel_allocation', { resourceId: room._id, description: `Allocated ${student.name} to room ${room.roomNumber}`, metadata: { studentId: student._id, roomNumber: room.roomNumber } });
+  if (!updatedRoom) {
+    return res.status(409).json({
+      success: false,
+      message: `Room ${room.roomNumber} has reached its maximum capacity (${room.capacity} beds) or allocation was modified concurrently.`,
+    });
+  }
+
+  // Update room status if now at or exceeding capacity
+  if (updatedRoom.occupants.length >= updatedRoom.capacity) {
+    await Room.updateOne({ _id: updatedRoom._id }, { $set: { status: 'occupied' } });
+    updatedRoom.status = 'occupied';
+  }
+
+  logAudit(req, 'update', 'hostel_allocation', { resourceId: updatedRoom._id, description: `Allocated ${student.name} to room ${updatedRoom.roomNumber}`, metadata: { studentId: student._id, roomNumber: updatedRoom.roomNumber } });
   emitDataChange(req, { collegeId: String(req.user.collegeId), roles: ['collegeAdmin', 'superadmin', 'student'], resource: 'hostels', action: 'allocated' });
 
-  const populatedRoom = await Room.findById(room._id)
+  const populatedRoom = await Room.findById(updatedRoom._id)
     .populate('hostelId', 'name type')
     .populate('occupants', 'name rollNo department semester');
 
-  res.json({ success: true, message: `Allocated ${student.name} to Room ${room.roomNumber}`, room: populatedRoom });
+  res.json({ success: true, message: `Allocated ${student.name} to Room ${updatedRoom.roomNumber}`, room: populatedRoom });
 });
 
 // @desc    Deallocate / Checkout Student from Room
@@ -383,7 +404,8 @@ const getMyHostel = asyncHandler(async (req, res) => {
       select: 'name type blockCode warden facilities totalRooms rules curfewTime messType address',
       populate: { path: 'warden', select: 'name email phone' },
     })
-    .populate('occupants', 'name rollNo department semester email phone')
+    // Privacy: sanitize roommate contact details (do not expose personal email/phone to peers)
+    .populate('occupants', 'name rollNo department semester')
     .populate('maintenanceLogs.inspectedBy', 'name role');
 
   if (!room) {
@@ -853,11 +875,181 @@ const exportLogisticsReport = asyncHandler(async (req, res) => {
   res.status(200).send(csv);
 });
 
+
+// ==========================================
+// ── HOSTEL APPLICATIONS & OUTPASSES ──────
+// ==========================================
+
+// @desc    Student Submits Hostel Admission Application
+// @route   POST /api/hostels/applications
+const applyHostelAdmission = asyncHandler(async (req, res) => {
+  const { hostelId, requestedRoomType, emergencyContact } = req.body;
+  if (!hostelId) {
+    return res.status(400).json({ success: false, message: 'Hostel selection is required' });
+  }
+
+  const hostel = await Hostel.findOne({ _id: hostelId, collegeId: req.user.collegeId, isActive: true });
+  if (!hostel) {
+    return res.status(404).json({ success: false, message: 'Active hostel block not found' });
+  }
+
+  const existing = await HostelApplication.findOne({
+    collegeId: req.user.collegeId,
+    studentId: req.user._id,
+    status: { $in: ['pending', 'approved'] },
+  });
+  if (existing) {
+    return res.status(400).json({ success: false, message: 'You already have an active or pending hostel application' });
+  }
+
+  const application = await HostelApplication.create({
+    collegeId: req.user.collegeId,
+    studentId: req.user._id,
+    hostelId,
+    requestedRoomType: requestedRoomType || 'double',
+    emergencyContact: emergencyContact || {},
+    status: 'pending',
+  });
+
+  logAudit(req, 'create', 'hostel_application', {
+    resourceId: application._id,
+    description: `Submitted hostel application for ${hostel.name}`,
+  });
+
+  res.status(201).json({ success: true, application });
+});
+
+// @desc    Get Hostel Applications
+// @route   GET /api/hostels/applications
+const getHostelApplications = asyncHandler(async (req, res) => {
+  const filter = { collegeId: req.user.collegeId };
+  if (req.user.role === 'student') {
+    filter.studentId = req.user._id;
+  } else if (req.query.status) {
+    filter.status = req.query.status;
+  }
+  if (req.query.hostelId) {
+    filter.hostelId = req.query.hostelId;
+  }
+
+  const applications = await HostelApplication.find(filter)
+    .populate('studentId', 'name rollNo department semester email phone')
+    .populate('hostelId', 'name type blockCode')
+    .sort({ createdAt: -1 });
+
+  res.json({ success: true, count: applications.length, applications });
+});
+
+// @desc    Review Hostel Application (Approve/Reject/Waitlist)
+// @route   PATCH /api/hostels/applications/:id
+const reviewHostelApplication = asyncHandler(async (req, res) => {
+  const { status, reviewReason } = req.body;
+  if (!['approved', 'rejected', 'waitlisted'].includes(status)) {
+    return res.status(400).json({ success: false, message: 'Status must be approved, rejected, or waitlisted' });
+  }
+
+  const application = await HostelApplication.findOne({ _id: req.params.id, collegeId: req.user.collegeId });
+  if (!application) {
+    return res.status(404).json({ success: false, message: 'Application not found' });
+  }
+
+  application.status = status;
+  application.reviewReason = reviewReason || '';
+  application.reviewedBy = req.user._id;
+  application.decisionDate = new Date();
+  await application.save();
+
+  logAudit(req, 'update', 'hostel_application', {
+    resourceId: application._id,
+    description: `Updated application status to ${status}`,
+  });
+
+  res.json({ success: true, application });
+});
+
+// @desc    Student Requests Hostel Outpass / Leave
+// @route   POST /api/hostels/outpass
+const requestHostelOutpass = asyncHandler(async (req, res) => {
+  const { reason, outTime, expectedReturnTime } = req.body;
+  if (!reason || !outTime || !expectedReturnTime) {
+    return res.status(400).json({ success: false, message: 'Reason, Out Time, and Expected Return Time are required' });
+  }
+
+  const room = await Room.findOne({ occupants: req.user._id, collegeId: req.user.collegeId });
+  if (!room) {
+    return res.status(400).json({ success: false, message: 'Must be an active hostel resident to request an outpass' });
+  }
+
+  const outpass = await HostelOutpass.create({
+    collegeId: req.user.collegeId,
+    studentId: req.user._id,
+    hostelId: room.hostelId,
+    roomId: room._id,
+    reason,
+    outTime: new Date(outTime),
+    expectedReturnTime: new Date(expectedReturnTime),
+    status: 'pending',
+  });
+
+  logAudit(req, 'create', 'hostel_outpass', {
+    resourceId: outpass._id,
+    description: `Requested hostel outpass: ${reason}`,
+  });
+
+  res.status(201).json({ success: true, outpass });
+});
+
+// @desc    Get Hostel Outpasses
+// @route   GET /api/hostels/outpass
+const getHostelOutpasses = asyncHandler(async (req, res) => {
+  const filter = { collegeId: req.user.collegeId };
+  if (req.user.role === 'student') {
+    filter.studentId = req.user._id;
+  } else if (req.query.status) {
+    filter.status = req.query.status;
+  }
+
+  const outpasses = await HostelOutpass.find(filter)
+    .populate('studentId', 'name rollNo department semester phone')
+    .populate('hostelId', 'name type')
+    .populate('roomId', 'roomNumber')
+    .sort({ createdAt: -1 });
+
+  res.json({ success: true, count: outpasses.length, outpasses });
+});
+
+// @desc    Review Hostel Outpass (Approve/Reject/Complete)
+// @route   PATCH /api/hostels/outpass/:id
+const reviewHostelOutpass = asyncHandler(async (req, res) => {
+  const { status, remarks } = req.body;
+  if (!['approved', 'rejected', 'completed'].includes(status)) {
+    return res.status(400).json({ success: false, message: 'Status must be approved, rejected, or completed' });
+  }
+
+  const outpass = await HostelOutpass.findOne({ _id: req.params.id, collegeId: req.user.collegeId });
+  if (!outpass) {
+    return res.status(404).json({ success: false, message: 'Outpass record not found' });
+  }
+
+  outpass.status = status;
+  if (remarks) outpass.remarks = remarks;
+  if (status === 'approved') outpass.approvedBy = req.user._id;
+  if (status === 'completed') outpass.actualReturnTime = new Date();
+  await outpass.save();
+
+  logAudit(req, 'update', 'hostel_outpass', {
+    resourceId: outpass._id,
+    description: `Updated outpass status to ${status}`,
+  });
+
+  res.json({ success: true, outpass });
+});
+
 module.exports = {
   // Hostel
   addHostel, getHostels, getHostelById, updateHostel, deleteHostel,
   // Room
-  addRoom, getRooms, updateRoom, deleteRoom, allocateRoom, deallocateRoom, transferRoom, addRoomMaintenance, getMyHostel,
+  addRoom, getRooms, updateRoom, deleteRoom, allocateRoom, deallocateRoom, transferRoom, addRoomMaintenance, getMyHostel, applyHostelAdmission, getHostelApplications, reviewHostelApplication, requestHostelOutpass, getHostelOutpasses, reviewHostelOutpass,
   // Transport
   addRoute, getRoutes, getRouteById, updateRoute, deleteRoute,
   enrollStudent, unenrollStudent, updateGPSLocation, getLiveGPS, getLiveFleet, getMyTransport, getMyPass,

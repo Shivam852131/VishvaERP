@@ -16,6 +16,12 @@ const {
   transferRoom,
   addRoomMaintenance,
   getMyHostel,
+  applyHostelAdmission,
+  getHostelApplications,
+  reviewHostelApplication,
+  requestHostelOutpass,
+  getHostelOutpasses,
+  reviewHostelOutpass,
 } = require('../controllers/logisticsController');
 
 const router = express.Router();
@@ -30,6 +36,20 @@ router.get('/my-hostel', authorize('student'), getMyHostel);
 router.post('/allocate', authorize('collegeAdmin', 'superadmin'), allocateRoom);
 router.post('/deallocate', authorize('collegeAdmin', 'superadmin'), deallocateRoom);
 router.post('/transfer', authorize('collegeAdmin', 'superadmin'), transferRoom);
+
+// Hostel Admission Applications
+router.route('/applications')
+  .get(authorize('collegeAdmin', 'superadmin', 'student'), getHostelApplications)
+  .post(authorize('student'), applyHostelAdmission);
+
+router.patch('/applications/:id', authorize('collegeAdmin', 'superadmin'), reviewHostelApplication);
+
+// Hostel Outpass & Leave Workflow
+router.route('/outpass')
+  .get(authorize('collegeAdmin', 'superadmin', 'student', 'faculty'), getHostelOutpasses)
+  .post(authorize('student'), requestHostelOutpass);
+
+router.patch('/outpass/:id', authorize('collegeAdmin', 'superadmin', 'faculty'), reviewHostelOutpass);
 
 // Rooms management
 router.route('/rooms')
@@ -48,8 +68,6 @@ router.route('/')
   .post(authorize('collegeAdmin', 'superadmin'), addHostel);
 
 // Single hostel operations
-// The hostel detail response includes the occupant roster (name, roll number,
-// department, e-mail, phone) - staff only.
 router.route('/:id')
   .get(authorize('collegeAdmin', 'superadmin', 'faculty'), getHostelById)
   .put(authorize('collegeAdmin', 'superadmin'), updateHostel)
