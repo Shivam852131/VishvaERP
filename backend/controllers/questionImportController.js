@@ -59,7 +59,7 @@ async function parseUploadedFile(file, opts) {
     return { source: 'image', ...r };
   }
 
-  const r = importService.parseSpreadsheet(file.buffer, { source: 'excel', difficulty: opts.difficulty, unit: opts.subject });
+  const r = await importService.parseSpreadsheet(file.buffer, { source: 'excel', difficulty: opts.difficulty, unit: opts.subject });
   return { source: 'excel', ...r };
 }
 

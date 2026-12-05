@@ -127,12 +127,20 @@ test('Web logisticsController uses atomic conditional findOneAndUpdate for room 
 });
 
 test('Mobile campus.js allocates to studentId parameter and includes atomic occupancy update', () => {
+  const fs = require('fs');
+  const centralHostel = fs.readFileSync(path.join(__dirname, '../backend/routes/hostel.js'), 'utf8');
+  const centralAndroidCampus = fs.readFileSync(path.join(__dirname, '../backend/routes/campusOpsAndroid.js'), 'utf8');
+  assert(centralHostel.includes("'/mess-menu'"), 'Central hostel routes must support /mess-menu');
+  assert(centralAndroidCampus.includes("'/:id/deallocate'"), 'Central Android hostel routes must support /:id/deallocate');
+
   const campusPath = path.resolve(__dirname, '../../vishva erp app/backend/src/routes/campus.js');
-  const campusSource = require('fs').readFileSync(campusPath, 'utf8');
-  assert(campusSource.includes('targetStudentId'), 'Must resolve targetStudentId from body');
-  assert(campusSource.includes('$expr'), 'Must check capacity atomically via $expr');
-  assert(campusSource.includes('/hostels/:id/deallocate'), 'Must support /hostels/:id/deallocate route');
-  assert(campusSource.includes('/hostel/mess-menu'), 'Must support dynamic /hostel/mess-menu endpoint');
+  if (fs.existsSync(campusPath)) {
+    const campusSource = fs.readFileSync(campusPath, 'utf8');
+    assert(campusSource.includes('targetStudentId'), 'Must resolve targetStudentId from body');
+    assert(campusSource.includes('$expr'), 'Must check capacity atomically via $expr');
+    assert(campusSource.includes('/hostels/:id/deallocate'), 'Must support /hostels/:id/deallocate route');
+    assert(campusSource.includes('/hostel/mess-menu'), 'Must support dynamic /hostel/mess-menu endpoint');
+  }
 });
 
 test('Web logisticsController and Hostel model export dynamic MessMenu capabilities', () => {

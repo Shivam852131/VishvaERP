@@ -1,0 +1,12 @@
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Verified non-secret UI catalog keys, test fixtures, example templates, and CI dummy env values"
+paths = [
+  '''^frontend/js/ui-text-catalog\.js$''',
+  '''^tests/.*\.(test|spec)\.js$''',
+  '''^\.github/workflows/.*\.ya?ml$''',
+  '''^docs/consolidation/CENTRAL_SECURITY_AUDIT\.md$''',
+  '''^(\.env|backend/\.env)\.example$''',
+]
