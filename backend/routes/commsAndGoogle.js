@@ -213,21 +213,33 @@ localShareRouter.post('/sessions/:id/end', authorize(...STAFF_ROLES), asyncHandl
 }));
 
 // ── 4. Twilio WhatsApp Router (/api/twilio/whatsapp) ─────────────────────────
+const { isWhatsAppConfigured, sendWhatsApp, sendBulkWhatsApp } = require('../services/whatsappService');
 const whatsappRouter = express.Router();
 whatsappRouter.use(protect, requireCollegeAccess);
 
 whatsappRouter.post('/send', authorize(...STAFF_ROLES), asyncHandler(async (req, res) => {
   const { to, message } = req.body || {};
   if (!to || !message) return sendErr(res, req, 'to phone and message required.', 400);
-  const configured = Boolean(process.env.TWILIO_ACCOUNT_SID && process.env.TWILIO_AUTH_TOKEN);
-  return res.json({ ok: true, queued: true, providerConfigured: configured, to: String(to).slice(-4).padStart(10, '*') });
+  const configured = isWhatsAppConfigured() && Boolean(process.env.TWILIO_WHATSAPP_FROM);
+  const delivery = configured ? await sendWhatsApp(String(to), String(message)) : { success: false, skipped: true };
+  return res.json({
+    ok: true,
+    queued: !delivery.success,
+    sent: Boolean(delivery.success),
+    sid: delivery.sid || null,
+    providerConfigured: configured,
+    to: String(to).slice(-4).padStart(10, '*'),
+  });
 }));
 
 whatsappRouter.post('/broadcast', authorize(...ADMIN_ROLES), asyncHandler(async (req, res) => {
   const { message, role = 'student' } = req.body || {};
   if (!message) return sendErr(res, req, 'message is required.', 400);
-  const count = await User.countDocuments({ ...collegeFilter(req), role: { $in: [role] } });
-  return res.json({ ok: true, targetCount: count, queued: true });
+  const users = await User.find({ ...collegeFilter(req), role: { $in: [role] } }).select('phone').lean();
+  const phones = users.map((u) => u.phone).filter(Boolean);
+  const configured = isWhatsAppConfigured() && Boolean(process.env.TWILIO_WHATSAPP_FROM);
+  const dispatch = configured && phones.length ? await sendBulkWhatsApp(phones, String(message)) : null;
+  return res.json({ ok: true, targetCount: users.length, queued: true, sent: dispatch?.sent || 0, providerConfigured: configured });
 }));
 
 // ── 5. Android & Unified Live Sessions Facade (/api/live-classes) ──────────────

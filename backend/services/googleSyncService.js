@@ -6,8 +6,13 @@ function isGoogleSignInConfigured() {
   return Boolean(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET);
 }
 
+function getServiceAccountPrivateKey() {
+  const raw = process.env.GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY || process.env.GOOGLE_SERVICE_ACCOUNT_KEY || '';
+  return raw ? String(raw).replace(/\\n/g, '\n') : '';
+}
+
 function isServiceAccountConfigured() {
-  return Boolean(process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL && process.env.GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY);
+  return Boolean(process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL && getServiceAccountPrivateKey());
 }
 
 function makeJitsiRoomUrl(prefix = 'vishva-erp') {

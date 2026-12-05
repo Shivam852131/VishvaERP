@@ -310,6 +310,50 @@ async function runSuite() {
     assert.ok(!hostelSrc.includes("router.post('/allocate', authorize('student'"), 'SEC-HOSTEL-01: students must never self-allocate hostel beds');
   });
 
+  test('central env compatibility supports MONGODB_URI/MONGODB_DB, GROQ_API_KEY & GOOGLE_SERVICE_ACCOUNT_KEY', () => {
+    const dbCfg = require('../backend/config/db');
+    const googleSvc = require('../backend/services/googleSyncService');
+    const aiSvc = require('../backend/services/aiService');
+
+    const prevMongo = process.env.MONGO_URI;
+    const prevMongoB = process.env.MONGODB_URI;
+    const prevMongoDb = process.env.MONGODB_DB;
+    const prevGroq = process.env.GROQ_API_KEY;
+    const prevGem = process.env.GEMINI_API_KEY;
+    const prevOpenAi = process.env.OPENAI_API_KEY;
+    const prevSaEmail = process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL;
+    const prevSaKey = process.env.GOOGLE_SERVICE_ACCOUNT_KEY;
+    const prevSaPriv = process.env.GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY;
+
+    try {
+      delete process.env.MONGO_URI;
+      process.env.MONGODB_URI = 'mongodb://127.0.0.1:27017/vishva_env_compat';
+      process.env.MONGODB_DB = 'custom_erp_db';
+      assert.strictEqual(dbCfg.getMongoUri(), 'mongodb://127.0.0.1:27017/vishva_env_compat');
+      assert.strictEqual(dbCfg.getMongoOptions().dbName, 'custom_erp_db');
+
+      delete process.env.GEMINI_API_KEY;
+      delete process.env.OPENAI_API_KEY;
+      process.env.GROQ_API_KEY = 'synthetic-test-placeholder';
+      assert.strictEqual(aiSvc.isAIConfigured(), true);
+
+      delete process.env.GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY;
+      process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL = 'svc@example.iam.gserviceaccount.com';
+      process.env.GOOGLE_SERVICE_ACCOUNT_KEY = 'synthetic-multiline-key\\nline2';
+      assert.strictEqual(googleSvc.isServiceAccountConfigured(), true);
+    } finally {
+      if (prevMongo !== undefined) process.env.MONGO_URI = prevMongo; else delete process.env.MONGO_URI;
+      if (prevMongoB !== undefined) process.env.MONGODB_URI = prevMongoB; else delete process.env.MONGODB_URI;
+      if (prevMongoDb !== undefined) process.env.MONGODB_DB = prevMongoDb; else delete process.env.MONGODB_DB;
+      if (prevGroq !== undefined) process.env.GROQ_API_KEY = prevGroq; else delete process.env.GROQ_API_KEY;
+      if (prevGem !== undefined) process.env.GEMINI_API_KEY = prevGem; else delete process.env.GEMINI_API_KEY;
+      if (prevOpenAi !== undefined) process.env.OPENAI_API_KEY = prevOpenAi; else delete process.env.OPENAI_API_KEY;
+      if (prevSaEmail !== undefined) process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL = prevSaEmail; else delete process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL;
+      if (prevSaKey !== undefined) process.env.GOOGLE_SERVICE_ACCOUNT_KEY = prevSaKey; else delete process.env.GOOGLE_SERVICE_ACCOUNT_KEY;
+      if (prevSaPriv !== undefined) process.env.GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY = prevSaPriv; else delete process.env.GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY;
+    }
+  });
+
   console.log('\n===============================================================');
   console.log(` SUMMARY: ${passed} of ${total} Wave 0 tests passed (${Math.round((passed / total) * 100)}%)`);
   console.log('===============================================================\n');

@@ -1,4 +1,5 @@
 let openaiClient = null;
+let groqClient = null;
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -15,14 +16,45 @@ function getOpenAI() {
   return openaiClient;
 }
 
-// Which AI provider to use: free Google Gemini is preferred when its key is set,
-// OpenAI otherwise. With no key the service returns local fallback templates.
+function getGroq() {
+  if (groqClient) return groqClient;
+  if (!process.env.GROQ_API_KEY) return null;
+  try {
+    const OpenAI = require('openai');
+    groqClient = new OpenAI({
+      apiKey: process.env.GROQ_API_KEY,
+      baseURL: 'https://api.groq.com/openai/v1',
+    });
+  } catch (e) {
+    console.error('Groq client initialization failed:', e.message);
+    groqClient = null;
+  }
+  return groqClient;
+}
+
+// Which AI provider to use: Gemini -> Groq -> OpenAI, or local fallback templates.
 function getAIProvider() {
   const explicit = String(process.env.AI_PROVIDER || '').trim().toLowerCase();
-  if (explicit === 'gemini' || explicit === 'openai') return explicit;
+  if (explicit === 'gemini' || explicit === 'groq' || explicit === 'openai') return explicit;
   if (process.env.GEMINI_API_KEY) return 'gemini';
+  if (process.env.GROQ_API_KEY) return 'groq';
   if (process.env.OPENAI_API_KEY) return 'openai';
   return null;
+}
+
+async function openAICompatibleGenerate({ client, model, systemPrompt, prompt, history = [], maxTokens = 1500, temperature = 0.7, jsonMode = false }) {
+  const response = await client.chat.completions.create({
+    model,
+    messages: [
+      { role: 'system', content: systemPrompt },
+      ...normalizeHistory(history),
+      { role: 'user', content: prompt },
+    ],
+    temperature,
+    max_tokens: maxTokens,
+    ...(jsonMode ? { response_format: { type: 'json_object' } } : {}),
+  });
+  return response.choices?.[0]?.message?.content || '';
 }
 
 function normalizeHistory(history = []) {
@@ -626,28 +658,58 @@ const askAI = async (prompt, systemPrompt = SYSTEM_PROMPTS.chat, options = {}) =
   if (!provider) return buildFallbackResponse(prompt, systemPrompt, options);
   try {
     if (provider === 'gemini') {
-      return await geminiGenerate({
+      try {
+        return await geminiGenerate({
+          systemPrompt,
+          prompt,
+          history: options.history,
+          maxTokens: options.maxTokens,
+          temperature: options.temperature,
+          jsonMode: options.jsonMode,
+        });
+      } catch (gemErr) {
+        const groq = getGroq();
+        if (groq) {
+          return await openAICompatibleGenerate({
+            client: groq,
+            model: process.env.GROQ_MODEL || 'llama-3.3-70b-versatile',
+            systemPrompt,
+            prompt,
+            history: options.history,
+            maxTokens: options.maxTokens,
+            temperature: options.temperature ?? 0.7,
+            jsonMode: Boolean(options.jsonMode),
+          });
+        }
+        throw gemErr;
+      }
+    }
+    if (provider === 'groq') {
+      const groq = getGroq();
+      if (!groq) return buildFallbackResponse(prompt, systemPrompt, options);
+      return await openAICompatibleGenerate({
+        client: groq,
+        model: process.env.GROQ_MODEL || 'llama-3.3-70b-versatile',
         systemPrompt,
         prompt,
         history: options.history,
         maxTokens: options.maxTokens,
-        temperature: options.temperature,
-        jsonMode: options.jsonMode,
+        temperature: options.temperature ?? 0.7,
+        jsonMode: Boolean(options.jsonMode),
       });
     }
     const openai = getOpenAI();
     if (!openai) return buildFallbackResponse(prompt, systemPrompt, options);
-    const response = await openai.chat.completions.create({
-      model: process.env.OPENAI_MODEL || "gpt-4o-mini",
-      messages: [
-        { role: "system", content: systemPrompt },
-        ...normalizeHistory(options.history),
-        { role: "user", content: prompt }
-      ],
-      temperature: 0.7,
-      max_tokens: options.maxTokens || 1500,
+    return await openAICompatibleGenerate({
+      client: openai,
+      model: process.env.OPENAI_MODEL || 'gpt-4o-mini',
+      systemPrompt,
+      prompt,
+      history: options.history,
+      maxTokens: options.maxTokens,
+      temperature: options.temperature ?? 0.7,
+      jsonMode: Boolean(options.jsonMode),
     });
-    return response.choices[0].message.content;
   } catch (error) {
     console.error(`AI provider error (${provider}):`, error?.message || error);
     const base = buildFallbackResponse(prompt, systemPrompt, options);
@@ -662,10 +724,13 @@ const streamAI = async ({ prompt, systemPrompt = SYSTEM_PROMPTS.chat, history = 
     if (provider === 'gemini') {
       return await geminiStream({ systemPrompt, prompt, history, maxTokens: 1800, onToken });
     }
-    const openai = getOpenAI();
-    if (!openai) return streamFallback(prompt, systemPrompt, onToken);
-    const stream = await openai.chat.completions.create({
-      model: process.env.OPENAI_MODEL || "gpt-4o-mini",
+    const client = provider === 'groq' ? getGroq() : getOpenAI();
+    const model = provider === 'groq'
+      ? (process.env.GROQ_MODEL || 'llama-3.3-70b-versatile')
+      : (process.env.OPENAI_MODEL || 'gpt-4o-mini');
+    if (!client) return streamFallback(prompt, systemPrompt, onToken);
+    const stream = await client.chat.completions.create({
+      model,
       messages: [
         { role: "system", content: systemPrompt },
         ...normalizeHistory(history),
@@ -787,10 +852,11 @@ async function jsonCompletion(systemPrompt, userPrompt, { maxTokens = 2500 } = {
     return parseModelJSON(await attempt());
   }
 
-  const openai = getOpenAI();
-  if (!openai) throw new Error('AI is not configured. Set GEMINI_API_KEY (free) or OPENAI_API_KEY to use AI question generation/extraction.');
-  const call = () => openai.chat.completions.create({
-    model: process.env.OPENAI_MODEL || 'gpt-4o-mini',
+  const client = provider === 'groq' ? getGroq() : getOpenAI();
+  const model = provider === 'groq' ? (process.env.GROQ_MODEL || 'llama-3.3-70b-versatile') : (process.env.OPENAI_MODEL || 'gpt-4o-mini');
+  if (!client) throw new Error('AI is not configured. Set GEMINI_API_KEY, GROQ_API_KEY, or OPENAI_API_KEY to use AI question generation/extraction.');
+  const call = () => client.chat.completions.create({
+    model,
     messages: [{ role: 'system', content: systemPrompt }, { role: 'user', content: userPrompt }],
     temperature: 0.6,
     max_tokens: maxTokens,

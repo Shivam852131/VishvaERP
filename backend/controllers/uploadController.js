@@ -1,6 +1,59 @@
+const crypto = require('crypto');
 const path = require('path');
 const fs = require('fs');
 const { v4: uuidv4 } = require('uuid');
+
+function isCloudinaryConfigured() {
+  return Boolean(process.env.CLOUDINARY_CLOUD_NAME && process.env.CLOUDINARY_API_KEY && process.env.CLOUDINARY_API_SECRET);
+}
+
+async function uploadBufferToCloudinary(buffer, folder) {
+  const cloudName = process.env.CLOUDINARY_CLOUD_NAME;
+  const apiKey = process.env.CLOUDINARY_API_KEY;
+  const apiSecret = process.env.CLOUDINARY_API_SECRET;
+  const timestamp = Math.floor(Date.now() / 1000);
+  const signBase = `folder=${folder}&timestamp=${timestamp}${apiSecret}`;
+  const signature = crypto.createHash('sha1').update(signBase).digest('hex');
+
+  const form = new FormData();
+  form.append('file', new Blob([buffer], { type: 'image/jpeg' }), 'upload.jpg');
+  form.append('api_key', apiKey);
+  form.append('timestamp', String(timestamp));
+  form.append('folder', folder);
+  form.append('signature', signature);
+
+  const res = await fetch(`https://api.cloudinary.com/v1_1/${encodeURIComponent(cloudName)}/image/upload`, {
+    method: 'POST',
+    body: form,
+  });
+  const data = await res.json();
+  if (!res.ok || !data.secure_url) {
+    throw new Error(data?.error?.message || 'Cloudinary image upload failed');
+  }
+  return { url: data.secure_url, public_id: data.public_id };
+}
+
+async function deleteFromCloudinary(publicId) {
+  const cloudName = process.env.CLOUDINARY_CLOUD_NAME;
+  const apiKey = process.env.CLOUDINARY_API_KEY;
+  const apiSecret = process.env.CLOUDINARY_API_SECRET;
+  const timestamp = Math.floor(Date.now() / 1000);
+  const signBase = `public_id=${publicId}&timestamp=${timestamp}${apiSecret}`;
+  const signature = crypto.createHash('sha1').update(signBase).digest('hex');
+
+  const form = new FormData();
+  form.append('public_id', publicId);
+  form.append('api_key', apiKey);
+  form.append('timestamp', String(timestamp));
+  form.append('signature', signature);
+
+  const res = await fetch(`https://api.cloudinary.com/v1_1/${encodeURIComponent(cloudName)}/image/destroy`, {
+    method: 'POST',
+    body: form,
+  });
+  const data = await res.json();
+  return res.ok && (data.result === 'ok' || data.result === 'not found');
+}
 const asyncHandler = require('../middleware/asyncHandler');
 const { createAvatar, processImage, saveFile, deleteFile, getDir } = require('../services/fileService');
 const { verifyMagicBytes, pickSubdir } = require('../middleware/upload');
@@ -65,6 +118,33 @@ async function cleanupTemp(file, keepDir, keepName) {
  */
 const storedSubdir = (req, file) => file?.__subdir || req.__uploadSubdir || pickSubdir(req);
 
+/** Persist a re-encoded JPEG buffer to Cloudinary (if configured) or tenant-safe local disk. */
+async function persistProcessedImage(req, { processed, subdir, localFilename, originalName }) {
+  const collegePrefix = req.user.collegeId ? String(req.user.collegeId) : 'platform';
+  if (isCloudinaryConfigured()) {
+    const uploaded = await uploadBufferToCloudinary(processed, `vishva-erp/${collegePrefix}/${subdir}`);
+    await registerUpload(req, {
+      url: uploaded.url,
+      filename: uploaded.public_id,
+      originalName: originalName || uploaded.public_id,
+      mimetype: 'image/jpeg',
+      size: processed.length,
+      subdir,
+    });
+    return { url: uploaded.url, public_id: uploaded.public_id };
+  }
+  const url = await saveFile(processed, subdir, localFilename);
+  await registerUpload(req, {
+    url,
+    filename: localFilename,
+    originalName: originalName || localFilename,
+    mimetype: 'image/jpeg',
+    size: processed.length,
+    subdir,
+  });
+  return { url, public_id: url };
+}
+
 const uploadAvatar = asyncHandler(async (req, res) => {
   if (!req.file) {
     return res.status(400).json({ success: false, message: 'No file uploaded' });
@@ -72,18 +152,13 @@ const uploadAvatar = asyncHandler(async (req, res) => {
 
   const processed = await createAvatar(req.file.buffer || fs.readFileSync(req.file.path));
   const filename = `${path.parse(req.file.filename).name}.jpg`;
-  const url = await saveFile(processed, 'avatars', filename);
-
-  await cleanupTemp(req.file, 'avatars', filename);
-
-  await registerUpload(req, {
-    url,
-    filename,
-    originalName: req.file.originalname,
-    mimetype: 'image/jpeg',
-    size: processed.length,
+  const { url } = await persistProcessedImage(req, {
+    processed,
     subdir: 'avatars',
+    localFilename: filename,
+    originalName: req.file.originalname,
   });
+  await cleanupTemp(req.file, 'avatars', filename);
 
   res.json({ success: true, message: 'Avatar uploaded', url });
 });
@@ -95,22 +170,16 @@ const uploadImage = asyncHandler(async (req, res) => {
     const subdir = pickSubdir(req);
     const rawBuf = sniffBase64ImageBuffer(req.body.image);
     const processed = await processImage(rawBuf);
-    const filename = `${uuidv4()}.jpg`;
-    const url = await saveFile(processed, subdir, filename);
-
-    await registerUpload(req, {
-      url,
-      filename,
-      originalName: filename,
-      mimetype: 'image/jpeg',
-      size: processed.length,
+    const stored = await persistProcessedImage(req, {
+      processed,
       subdir,
+      localFilename: `${uuidv4()}.jpg`,
     });
 
     if (req.clientDialect === 'android') {
-      return res.json({ ok: true, url, public_id: url });
+      return res.json({ ok: true, url: stored.url, public_id: stored.public_id });
     }
-    return res.json({ success: true, ok: true, message: 'Image uploaded', url, public_id: url });
+    return res.json({ success: true, ok: true, message: 'Image uploaded', url: stored.url, public_id: stored.public_id });
   }
 
   if (!req.file) {
@@ -120,23 +189,18 @@ const uploadImage = asyncHandler(async (req, res) => {
   const subdir = storedSubdir(req, req.file);
   const processed = await processImage(req.file.buffer || fs.readFileSync(req.file.path));
   const filename = `${path.parse(req.file.filename).name}.jpg`;
-  const url = await saveFile(processed, subdir, filename);
-
+  const stored = await persistProcessedImage(req, {
+    processed,
+    subdir,
+    localFilename: filename,
+    originalName: req.file.originalname,
+  });
   await cleanupTemp(req.file, subdir, filename);
 
-  await registerUpload(req, {
-    url,
-    filename,
-    originalName: req.file.originalname,
-    mimetype: 'image/jpeg',
-    size: processed.length,
-    subdir,
-  });
-
   if (req.clientDialect === 'android') {
-    return res.json({ ok: true, url, public_id: url });
+    return res.json({ ok: true, url: stored.url, public_id: stored.public_id });
   }
-  res.json({ success: true, message: 'Image uploaded', url });
+  res.json({ success: true, message: 'Image uploaded', url: stored.url });
 });
 
 const uploadFile = asyncHandler(async (req, res) => {
@@ -228,7 +292,7 @@ const deleteUpload = asyncHandler(async (req, res) => {
 
   try {
     const normalizedUrl = targetUrl.replace(/^\/+/, '/');
-    const record = await Upload.findOne({ url: normalizedUrl }).catch(() => null);
+    const record = await Upload.findOne({ $or: [{ url: normalizedUrl }, { url: targetUrl }, { filename: targetUrl }] }).catch(() => null);
 
     const superAdmin = isSuperAdmin(req.user);
     const collegeAdmin = isCollegeAdmin(req.user);
@@ -249,7 +313,10 @@ const deleteUpload = asyncHandler(async (req, res) => {
       }
     }
 
-    const deleted = await deleteFile(targetUrl);
+    const isCloudUrl = /^https:\/\/res\.cloudinary\.com\//i.test(targetUrl) || (record && /^https:\/\/res\.cloudinary\.com\//i.test(record.url || ''));
+    const deleted = (isCloudUrl || (isCloudinaryConfigured() && !targetUrl.startsWith('/uploads/')))
+      ? await deleteFromCloudinary(record?.filename || targetUrl)
+      : await deleteFile(targetUrl);
     if (!deleted) {
       return res.status(404).json({ success: false, message: 'File not found or already removed' });
     }
