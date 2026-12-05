@@ -44,6 +44,7 @@
     "compression": "^1.8.1",
     "cors": "^2.8.5",
     "dotenv": "^16.4.5",
+    "exceljs": "^4.4.0",
     "express": "^4.18.2",
     "express-rate-limit": "^7.3.1",
     "express-validator": "^7.1.0",
@@ -55,8 +56,8 @@
     "morgan": "^1.10.0",
     "multer": "^1.4.5-lts.1",
     "node-cron": "^4.6.0",
-    "nodemailer": "^6.9.13",
-    "openai": "^4.47.1",
+    "nodemailer": "^10.6.3",
+    "openai": "^7.71.0",
     "pdf-parse": "^2.4.5",
     "pdfkit": "^0.15.0",
     "razorpay": "^2.9.6",
@@ -65,14 +66,16 @@
     "socket.io": "^4.8.1",
     "twilio": "^6.0.2",
     "uuid": "^9.0.1",
-    "xlsx": "^0.18.5",
-    "zod": "^3.25.76"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@playwright/test": "^1.59.1",
     "nodemon": "^3.1.0",
     "socket.io-client": "^4.8.4",
     "supertest": "^7.3.2"
+  },
+  "overrides": {
+    "ws": "^8.23.1"
   },
   "engines": {
     "node": ">=18.0.0",

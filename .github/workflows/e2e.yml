@@ -24,13 +24,24 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 24
           cache: npm
       - run: npm ci
       - run: npx playwright install --with-deps chromium
       - run: |
+          export SUPER_ADMIN_EMAIL="${E2E_SUPERADMIN_EMAIL:-superadmin@vishvaerp.com}"
+          export SUPER_ADMIN_PASSWORD="CiSmoke!$(openssl rand -hex 8)"
+          export E2E_SUPERADMIN_EMAIL="$SUPER_ADMIN_EMAIL"
+          export E2E_SUPERADMIN_PASSWORD="$SUPER_ADMIN_PASSWORD"
           PORT=5055 node backend/server.js &
           SERVER_PID=$!
-          sleep 3
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:5055/api/health >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
           E2E_BASE_URL=http://127.0.0.1:5055 npx playwright test
+          TEST_EXIT=$?
           kill $SERVER_PID || true
+          exit $TEST_EXIT
