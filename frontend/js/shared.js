@@ -16,10 +16,27 @@ try {
   try { window.top.location = window.self.location.href; } catch {}
 }
 
-const BACKEND_ORIGIN = window.location.hostname.endsWith('vercel.app')
-  ? 'https://vishvaerp.onrender.com'
-  : '';
+function resolveBackendOrigin() {
+  if (typeof window !== 'undefined' && window.__VISHVA_BACKEND_ORIGIN__) {
+    return String(window.__VISHVA_BACKEND_ORIGIN__).replace(/\/$/, '');
+  }
+  const metaOrigin = typeof document !== 'undefined'
+    ? document.querySelector('meta[name="vishva-backend-origin"]')?.getAttribute('content')
+    : '';
+  if (metaOrigin) return String(metaOrigin).replace(/\/$/, '');
+  if (typeof window !== 'undefined' && window.location?.hostname?.endsWith('vercel.app')) {
+    return 'https://vishvaerp.onrender.com';
+  }
+  return '';
+}
+
+const BACKEND_ORIGIN = resolveBackendOrigin();
 const API_URL = BACKEND_ORIGIN ? `${BACKEND_ORIGIN}/api` : '/api';
+if (typeof window !== 'undefined') {
+  window.resolveBackendOrigin = resolveBackendOrigin;
+  window.BACKEND_ORIGIN = BACKEND_ORIGIN;
+  window.API_URL = API_URL;
+}
 
 /* ─── API ─── */
 let _sharedRefreshPromise = null;
@@ -101,7 +118,7 @@ const api = {
   },
   async request(endpoint, options = {}, isRetry = false) {
     try {
-      const headers = { 'Content-Type': 'application/json', ...options.headers };
+      const headers = { 'Content-Type': 'application/json', 'X-Client-Dialect': 'website', ...options.headers };
       let token = this.getToken();
       if (token && this.isTokenExpired(token) && !endpoint.includes('/auth/')) {
         const refreshed = await this.refreshToken();
@@ -175,8 +192,21 @@ const api = {
   },
   async delete(endpoint, options = {}) {
     return this.request(endpoint, { ...options, method: 'DELETE' });
+  },
+  async openProtectedDownload(endpoint, options = {}) {
+    const raw = String(endpoint || '');
+    const apiPath = raw.startsWith('/api/') || raw === '/api' ? raw : `/api${raw.startsWith('/') ? '' : '/'}${raw}`;
+    const basePathOnly = apiPath.split('?')[0];
+    const ticketRes = await this.post('/v1/auth/download-ticket', { path: basePathOnly }, { silent: true });
+    const ticket = ticketRes && ticketRes.ticket;
+    if (!ticket) throw new Error('Unable to issue protected download ticket');
+    const sep = apiPath.includes('?') ? '&' : '?';
+    const url = `${BACKEND_ORIGIN}${apiPath}${sep}ticket=${encodeURIComponent(ticket)}`;
+    window.open(url, options.target || '_blank', 'noopener,noreferrer');
+    return url;
   }
 };
+if (typeof window !== 'undefined') window.api = api;
 
 /* ─── MULTI-TAB SESSION SYNC ─── */
 window.addEventListener('storage', (event) => {
@@ -1106,9 +1136,9 @@ async function connectRealtimeNotifications() {
   if (!user) return;
 
   const token = api.getToken();
-  const realtimeOrigin = window.location.hostname.endsWith('vercel.app')
-    ? 'https://vishvaerp.onrender.com'
-    : window.location.origin;
+  const realtimeOrigin = (window.BACKEND_ORIGIN && window.BACKEND_ORIGIN.length)
+    ? window.BACKEND_ORIGIN
+    : (window.location.hostname.endsWith('vercel.app') ? 'https://vishvaerp.onrender.com' : window.location.origin);
 
   try {
     if (!window.io) {

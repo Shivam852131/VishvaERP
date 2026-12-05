@@ -53,8 +53,11 @@ async function sendFeeReminders() {
     reminderDate.setDate(reminderDate.getDate() + 7);
 
     const pendingFees = await Fee.find({
-      status: { $in: ['pending', 'partial'] },
-      dueDate: { $lte: reminderDate, $gte: now },
+      status: { $in: ['pending', 'partial', 'overdue'] },
+      $or: [
+        { status: 'overdue' },
+        { dueDate: { $lte: reminderDate, $gte: now } },
+      ],
     }).populate('studentId', 'name parentId collegeId');
 
     const parentNotifs = {};
@@ -93,7 +96,7 @@ async function sendAttendanceSummary() {
     const weekAgo = new Date(now);
     weekAgo.setDate(weekAgo.getDate() - 7);
 
-    const students = await User.find({ role: 'student', isActive: true }).select('name parentId collegeId');
+    const students = await User.find({ role: 'student', isActive: true, status: { $ne: 'suspended' } }).select('name parentId collegeId');
     const parentNotifs = {};
 
     for (const student of students) {
@@ -110,7 +113,8 @@ async function sendAttendanceSummary() {
       const percentage = Math.round((present / total) * 100);
 
       const parentId = String(student.parentId);
-      parentNotifs[parentId] = {
+      if (!parentNotifs[parentId]) parentNotifs[parentId] = [];
+      parentNotifs[parentId].push({
         studentName: student.name,
         attendance: percentage,
         week: `${weekAgo.toLocaleDateString()} - ${now.toLocaleDateString()}`,
@@ -118,13 +122,15 @@ async function sendAttendanceSummary() {
         assignmentsDone: 0,
         assignmentsTotal: 0,
         remarks: percentage < 75 ? 'Attendance below 75% threshold' : null,
-      };
+      });
     }
 
     let sent = 0;
-    for (const [parentId, data] of Object.entries(parentNotifs)) {
-      await sendBulkParentNotifications([parentId], 'progressReport', data, { link: '/pages/parent/attendance.html' });
-      sent++;
+    for (const [parentId, summaries] of Object.entries(parentNotifs)) {
+      for (const data of summaries) {
+        await sendBulkParentNotifications([parentId], 'progressReport', data, { link: '/pages/parent/attendance.html' });
+        sent++;
+      }
     }
     console.log(`[Scheduler] Sent ${sent} attendance summaries`);
   } catch (err) {
@@ -134,7 +140,7 @@ async function sendAttendanceSummary() {
 
 async function sendAssignmentReminders() {
   try {
-    const Assignment = require('../models/Assignment');
+    const { Assignment } = require('../models/Assignment');
     const now = new Date();
     const tomorrow = new Date(now);
     tomorrow.setDate(tomorrow.getDate() + 1);
@@ -142,22 +148,34 @@ async function sendAssignmentReminders() {
     const dueSoon = await Assignment.find({
       dueDate: { $lte: tomorrow, $gte: now },
     }).populate('courseId', 'name')
-      .populate('assignedTo', 'name parentId');
+      .lean();
 
     const parentNotifs = {};
     for (const assignment of dueSoon) {
-      if (!assignment.assignedTo?.parentId) continue;
-      const parentId = String(assignment.assignedTo.parentId);
-      if (!parentNotifs[parentId]) parentNotifs[parentId] = [];
+      if (!assignment.collegeId) continue;
+      const studentFilter = {
+        collegeId: assignment.collegeId,
+        role: 'student',
+        isActive: true,
+        parentId: { $ne: null },
+      };
+      if (assignment.semester) studentFilter.semester = assignment.semester;
+      const students = await User.find(studentFilter).select('name parentId').lean();
 
-      parentNotifs[parentId].push({
-        studentName: assignment.assignedTo.name,
-        title: assignment.title,
-        subject: assignment.courseId?.name || 'N/A',
-        dueDate: assignment.dueDate?.toLocaleDateString() || 'N/A',
-        description: assignment.description?.slice(0, 200) || '',
-        eventType: 'due soon',
-      });
+      for (const student of students) {
+        if (!student.parentId) continue;
+        const parentId = String(student.parentId);
+        if (!parentNotifs[parentId]) parentNotifs[parentId] = [];
+
+        parentNotifs[parentId].push({
+          studentName: student.name,
+          title: assignment.title,
+          subject: assignment.courseId?.name || 'N/A',
+          dueDate: assignment.dueDate?.toLocaleDateString() || 'N/A',
+          description: assignment.description?.slice(0, 200) || '',
+          eventType: 'due soon',
+        });
+      }
     }
 
     let sent = 0;

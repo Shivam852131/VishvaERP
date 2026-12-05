@@ -51,6 +51,8 @@ const assessmentAttemptSchema = new mongoose.Schema({
   percentage: { type: Number, default: 0 },
   passed: { type: Boolean, default: false },
   timeTaken: { type: Number },
+  answerMap: { type: mongoose.Schema.Types.Mixed, default: {} },
+  certificateId: { type: String, default: null },
   startedAt: { type: Date, default: Date.now },
   completedAt: { type: Date },
   status: { type: String, enum: ['in_progress', 'completed', 'timed_out', 'abandoned'], default: 'in_progress' },

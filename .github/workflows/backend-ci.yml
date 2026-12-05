@@ -1,0 +1,35 @@
+name: Backend CI
+
+on:
+  push:
+    branches: [main, wave0-foundations]
+  pull_request:
+    branches: [main]
+
+jobs:
+  backend-tests:
+    runs-on: ubuntu-latest
+    services:
+      mongodb:
+        image: mongo:7.0
+        ports:
+          - 27017:27017
+    env:
+      NODE_ENV: test
+      DISABLE_AUTO_START: 'true'
+      MONGO_URI: mongodb://127.0.0.1:27017/vishva_erp_ci
+      JWT_SECRET: ci-test-jwt-secret-0123456789abcdef0123456789
+      JWT_REFRESH_SECRET: ci-test-refresh-secret-0123456789abcdef
+      MASTER_ENCRYPTION_KEY: ci-test-master-key-0123456789abcdef0123
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: node tests/wave0_security.test.js
+      - run: node tests/waves1_2_integration.test.js
+      - run: node tests/waves3_4_integration.test.js
+      - run: node tests/waves5_7_integration.test.js

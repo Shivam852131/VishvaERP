@@ -8,6 +8,7 @@ const { parseSemester, regexFilter } = require('../utils/parseHelpers');
 const { logAudit } = require('../services/auditService');
 const { sendParentNotification } = require('../services/parentNotificationService');
 const { getChildStudentIds, NO_MATCH } = require('../utils/accessControl');
+const { canonicalRole, isSuperAdmin } = require('../middleware/rbac');
 const {
   confirmRazorpayPayment,
   getRazorpay,
@@ -15,6 +16,7 @@ const {
   getCollegeRazorpay,
   getCollegeRazorpayKeyId,
   verifyRazorpaySignature,
+  verifyCollegeRazorpaySignature,
 } = require('../services/razorpayService');
 
 function getPendingAmount(fee) {
@@ -154,14 +156,14 @@ async function captureFeePayment(req, fee, payment, payload) {
 }
 
 async function canAccessFee(req, fee) {
-  if (req.user.role === 'student') return String(fee.studentId) === String(req.user._id);
-  if (req.user.role === 'parent') {
+  const role = canonicalRole(req.user.role);
+  const ownerId = String(fee.studentId?._id || fee.studentId || fee.userId || '');
+  if (role === 'student') return ownerId === String(req.user._id);
+  if (role === 'parent') {
     const children = await getChildStudentIds(req);
-    return children.includes(String(fee.studentId?._id || fee.studentId));
+    return children.includes(ownerId);
   }
-  // Faculty are staff but have no financial role - student fee records (and
-  // the e-mail / phone numbers attached to them) are not theirs to read.
-  if (req.user.role === 'faculty') return false;
+  if (role === 'faculty') return false;
   return true;
 }
 
@@ -365,8 +367,9 @@ const getFees = asyncHandler(async (req, res) => {
   if (department) query.department = department;
   if (academicYear) query.academicYear = academicYear;
 
-  if (req.user.role === 'student') query.studentId = req.user._id;
-  if (req.user.role === 'parent') {
+  const role = canonicalRole(req.user.role);
+  if (role === 'student') query.studentId = req.user._id;
+  if (role === 'parent') {
     const children = await getChildStudentIds(req);
     query.studentId = { $in: children.length ? children : [NO_MATCH] };
   }
@@ -547,18 +550,24 @@ const verifyFeePayment = asyncHandler(async (req, res) => {
 
   const isSandboxOrder = String(razorpayOrderId).startsWith('order_sandbox_') || String(razorpayOrderId).startsWith('order_test_');
 
+  const fee = await Fee.findOne({ _id: feeId, collegeId: req.collegeId || req.user.collegeId });
+  if (!fee) return res.status(404).json({ success: false, message: 'Fee not found' });
+  if (!(await canAccessFee(req, fee))) return res.status(403).json({ success: false, message: 'Access denied' });
+
   if (!isSandboxOrder) {
     if (!razorpayPaymentId || !razorpaySignature) {
       return res.status(400).json({ success: false, message: 'Missing payment signature' });
     }
-    if (!verifyRazorpaySignature(razorpayOrderId, razorpayPaymentId, razorpaySignature)) {
+    const sigOk = await verifyCollegeRazorpaySignature(
+      razorpayOrderId,
+      razorpayPaymentId,
+      razorpaySignature,
+      fee.collegeId || req.collegeId || req.user.collegeId
+    );
+    if (!sigOk) {
       return res.status(400).json({ success: false, message: 'Invalid payment signature' });
     }
   }
-
-  const fee = await Fee.findOne({ _id: feeId, collegeId: req.user.collegeId });
-  if (!fee) return res.status(404).json({ success: false, message: 'Fee not found' });
-  if (!(await canAccessFee(req, fee))) return res.status(403).json({ success: false, message: 'Access denied' });
 
   let payment = await Payment.findOne({
     collegeId: req.user.collegeId,
@@ -646,7 +655,13 @@ const getFeePaymentStatus = asyncHandler(async (req, res) => {
   const lookupPaymentId = payment.razorpayPaymentId || req.query.razorpayPaymentId;
   try {
     if (lookupPaymentId && payment.status !== 'captured') {
-      const confirmation = await confirmRazorpayPayment({ orderId: payment.razorpayOrderId, paymentId: lookupPaymentId, expectedAmount: payment.amount, currency: payment.currency || 'INR' });
+      const confirmation = await confirmRazorpayPayment({
+        orderId: payment.razorpayOrderId,
+        paymentId: lookupPaymentId,
+        expectedAmount: payment.amount,
+        currency: payment.currency || 'INR',
+        collegeId: fee.collegeId || req.collegeId || req.user.collegeId,
+      });
       razorpayOrder = confirmation.order; razorpayPayment = confirmation.payment;
       if (confirmation.localStatus === 'captured') {
         await captureFeePayment(req, fee, payment, { razorpayPaymentId: razorpayPayment.id, razorpaySignature: payment.razorpaySignature, orderStatus: razorpayOrder?.status, paymentStatus: razorpayPayment.status, paymentMethod: razorpayPayment.method, email: razorpayPayment.email, contact: razorpayPayment.contact });
@@ -667,12 +682,13 @@ const getFeePaymentStatus = asyncHandler(async (req, res) => {
 
 const getInstallments = asyncHandler(async (req, res) => {
   const { studentId } = req.query;
-  const query = { collegeId: req.user.collegeId, installmentEnabled: true };
+  const query = { collegeId: req.collegeId || req.user.collegeId, installmentEnabled: true };
   if (studentId) query.studentId = studentId;
-  if (req.user.role === 'student') query.studentId = req.user._id;
-  if (req.user.role === 'parent') {
-    const parent = await User.findById(req.user._id);
-    query.studentId = { $in: parent.children || [] };
+  const role = canonicalRole(req.user.role);
+  if (role === 'student') query.studentId = req.user._id;
+  if (role === 'parent') {
+    const children = await getChildStudentIds(req);
+    query.studentId = { $in: children.length ? children : [NO_MATCH] };
   }
   const fees = await Fee.find(query).populate('studentId', 'name rollNo department').sort({ dueDate: 1 });
   fees.forEach((f) => { calculateLateFees(f); recalcFeeStatus(f); });

@@ -6,6 +6,7 @@ const { emitDataChange } = require('../utils/realtime');
 const { logAudit } = require('../services/auditService');
 const { deleteFile } = require('../services/fileService');
 const { regexFilter } = require('../utils/parseHelpers');
+const { isAdminUser } = require('../middleware/rbac');
 
 const getNotes = asyncHandler(async (req, res) => {
   const { subjectId, courseId, semester, search, sort = 'newest', page = 1, limit = 20 } = req.query;
@@ -56,6 +57,20 @@ const getNotes = asyncHandler(async (req, res) => {
     return obj;
   });
 
+  if (req.clientDialect === 'android') {
+    const items = enriched.map((n) => ({
+      id: String(n._id),
+      course_id: n.courseId ? String(n.courseId._id || n.courseId) : undefined,
+      course_name: n.courseId?.name || undefined,
+      title: n.title,
+      content: n.content || n.description || '',
+      created_by: n.uploadedBy ? String(n.uploadedBy._id || n.uploadedBy) : (n.createdById ? String(n.createdById) : undefined),
+      created_at: n.createdAt,
+    }));
+    res.setHeader('X-Total-Count', String(total));
+    return res.json(items);
+  }
+
   res.json({
     success: true,
     notes: enriched,
@@ -64,19 +79,20 @@ const getNotes = asyncHandler(async (req, res) => {
 });
 
 const createNote = asyncHandler(async (req, res) => {
-  const { title, description, subjectId, courseId, semester, department, tags } = req.body;
+  const { title, description, content, subjectId, courseId, semester, department, tags } = req.body;
 
-  if (!title || !subjectId || !courseId || !semester) {
-    return res.status(400).json({ success: false, message: 'title, subjectId, courseId, and semester are required' });
+  if (!title || !courseId) {
+    return res.status(400).json({ success: false, message: 'title and courseId are required' });
   }
 
-  const [subject, course] = await Promise.all([
-    Subject.findOne({ _id: subjectId, collegeId: req.user.collegeId }),
-    Course.findOne({ _id: courseId, collegeId: req.user.collegeId }),
-  ]);
-
-  if (!subject) return res.status(400).json({ success: false, message: 'Invalid subject for this college' });
+  const course = await Course.findOne({ _id: courseId, collegeId: req.user.collegeId });
   if (!course) return res.status(400).json({ success: false, message: 'Invalid course for this college' });
+
+  let subject = null;
+  if (subjectId) {
+    subject = await Subject.findOne({ _id: subjectId, collegeId: req.user.collegeId });
+    if (!subject) return res.status(400).json({ success: false, message: 'Invalid subject for this college' });
+  }
 
   const attachments = (req.files || []).map(f => `/uploads/notes/${f.filename}`);
 
@@ -87,11 +103,13 @@ const createNote = asyncHandler(async (req, res) => {
   const note = await Note.create({
     collegeId: req.user.collegeId,
     uploadedBy: req.user._id,
+    createdById: req.user._id,
     title,
-    description,
-    subjectId,
+    description: description || content || '',
+    content: content || description || '',
+    subjectId: subject?._id || undefined,
     courseId,
-    semester: Number(semester),
+    semester: semester ? Number(semester) : (course.semester || undefined),
     department: department || course.department,
     attachments,
     tags: parsedTags,
@@ -111,7 +129,52 @@ const createNote = asyncHandler(async (req, res) => {
     { path: 'courseId', select: 'name code' },
   ]);
 
+  if (req.clientDialect === 'android') {
+    return res.status(201).json({
+      id: String(populated._id),
+      course_id: populated.courseId ? String(populated.courseId._id || populated.courseId) : undefined,
+      course_name: populated.courseId?.name || course.name,
+      title: populated.title,
+      content: populated.content || populated.description || '',
+      created_by: String(req.user._id),
+      created_at: populated.createdAt,
+    });
+  }
+
   res.status(201).json({ success: true, note: populated });
+});
+
+const updateNote = asyncHandler(async (req, res) => {
+  const note = await Note.findOne({ _id: req.params.id, collegeId: req.user.collegeId });
+  if (!note) return res.status(404).json({ success: false, message: 'Note not found' });
+
+  const isOwner = String(note.uploadedBy || note.createdById) === String(req.user._id);
+  if (!isOwner && !isAdminUser(req.user)) {
+    return res.status(403).json({ success: false, message: 'Not authorized to edit this note' });
+  }
+
+  if (req.body.title !== undefined) note.title = String(req.body.title).trim();
+  if (req.body.content !== undefined || req.body.description !== undefined) {
+    const nextText = req.body.content !== undefined ? req.body.content : req.body.description;
+    note.content = nextText;
+    note.description = nextText;
+  }
+  if (req.body.courseId) note.courseId = req.body.courseId;
+  await note.save();
+
+  const populated = await note.populate('courseId', 'name code');
+  if (req.clientDialect === 'android') {
+    return res.json({
+      id: String(populated._id),
+      course_id: populated.courseId ? String(populated.courseId._id || populated.courseId) : undefined,
+      course_name: populated.courseId?.name || undefined,
+      title: populated.title,
+      content: populated.content || populated.description || '',
+      created_by: String(populated.uploadedBy || populated.createdById || req.user._id),
+      created_at: populated.createdAt,
+    });
+  }
+  res.json({ success: true, note: populated });
 });
 
 const deleteNote = asyncHandler(async (req, res) => {
@@ -119,7 +182,7 @@ const deleteNote = asyncHandler(async (req, res) => {
   if (!note) return res.status(404).json({ success: false, message: 'Note not found' });
 
   const isOwner = note.uploadedBy.toString() === req.user._id.toString();
-  const isAdmin = req.user.role === 'collegeAdmin';
+  const isAdmin = isAdminUser(req.user);
   if (!isOwner && !isAdmin) {
     return res.status(403).json({ success: false, message: 'You can only delete your own notes' });
   }
@@ -294,7 +357,7 @@ const deleteComment = asyncHandler(async (req, res) => {
 
   const isOwner = comment.userId.toString() === req.user._id.toString();
   const isOwnerOfNote = note.uploadedBy.toString() === req.user._id.toString();
-  const isAdmin = req.user.role === 'collegeAdmin';
+  const isAdmin = isAdminUser(req.user);
   if (!isOwner && !isOwnerOfNote && !isAdmin) {
     return res.status(403).json({ success: false, message: 'Not authorized' });
   }
@@ -334,7 +397,7 @@ const voteComment = asyncHandler(async (req, res) => {
 });
 
 module.exports = {
-  getNotes, createNote, deleteNote, incrementDownload,
+  getNotes, createNote, updateNote, deleteNote, incrementDownload,
   toggleVote, toggleBookmark, rateNote,
   addComment, updateComment, deleteComment, voteComment,
 };

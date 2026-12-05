@@ -12,6 +12,8 @@ router.use(protect);
 router.use(sameCollege);
 router.use(requireSubscription);
 
+router.use('/', require('../routes/aiPrepCareer').mentorshipAndroidRouter);
+
 router.get('/mentors', getAvailableMentors);
 router.post('/request', requestMentorship);
 router.get('/my-mentorships', getMyMentorships);

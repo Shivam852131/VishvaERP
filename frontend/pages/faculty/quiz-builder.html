@@ -301,7 +301,7 @@
 
   // ── Import ──
   window.openImport=function(){ impQuestions=null; $('#impPreview').innerHTML=''; $('#impFile').value=''; $('#impText').value=''; show('importModal'); };
-  window.openTemplate=function(){ window.open(API_ROOT+API+'/quizzes/import/template?token='+encodeURIComponent(api.getToken()),'_blank'); };
+  window.openTemplate=function(){ api.openProtectedDownload('/api'+Q+'/import/template').catch(function(e){ showToast(e.message||'Download failed','error'); }); };
   window.runImport=async function(){ const file=$('#impFile').files[0]; const text=$('#impText').value.trim(); if(!file && !text){ showToast('Upload a file or paste text','error'); return; }
     const form=new FormData(); if(file) form.append('file',file);
     let r; try{ r = file ? await rawUpload(Q+'/import/preview',form) : await api.request(Q+'/import/preview',{method:'POST',body:{ text }}); }catch(e){ $('#impPreview').innerHTML='<div style="color:#EF4444;font-size:13px">'+esc(e.message)+'</div>'; return; }

@@ -382,6 +382,9 @@ const createUser = asyncHandler(async (req, res) => {
       if (existingParent && existingParent.role !== 'parent') {
         return res.status(400).json({ success: false, message: 'Parent email is already used by another account' });
       }
+      if (existingParent && String(existingParent.collegeId || '') !== String(req.user.collegeId || '')) {
+        return res.status(403).json({ success: false, message: 'Parent account belongs to a different college' });
+      }
     }
 
     const user = await User.create(userData);
@@ -389,7 +392,7 @@ const createUser = asyncHandler(async (req, res) => {
 
     if (role === 'student' && req.body.parentEmail) {
       const parentEmail = req.body.parentEmail.trim().toLowerCase();
-      let parent = await User.findOne({ email: parentEmail });
+      let parent = await User.findOne({ email: parentEmail, collegeId: req.user.collegeId });
 
       if (!parent) {
         // A cryptographically random password - a timestamp-derived one would

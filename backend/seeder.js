@@ -33,6 +33,7 @@ const {
 } = require('./models/Hostel');
 const PaymentConfig = require('./models/PaymentConfig');
 const TransportRoute = require('./models/Transport');
+const Subscription = require('./models/Subscription');
 const PlatformSetting = require('./models/PlatformSetting');
 const QuestionBank = require('./models/QuestionBank');
 const Quiz = require('./models/Quiz');
@@ -80,13 +81,23 @@ async function seed() {
 
   // 3. College
   console.log('3. Creating sample college...');
+  const demoExpiry = new Date(Date.now() + 365 * 86400000);
   const [college] = await College.insertMany([
-    { name: 'Vishva Institute of Technology', code: 'VIT', email: 'admin@techuniversity.edu', phone: '+91-9876543210', address: 'Tech Campus, Electronic City', city: 'Bangalore', state: 'Karnataka', country: 'India', isActive: true, plan: 'enterprise', departments: DEPARTMENTS },
+    { name: 'Vishva Institute of Technology', code: 'VIT', email: 'admin@techuniversity.edu', phone: '+91-9876543210', address: 'Tech Campus, Electronic City', city: 'Bangalore', state: 'Karnataka', country: 'India', isActive: true, plan: 'enterprise', planExpiry: demoExpiry, departments: DEPARTMENTS },
   ]);
+  await Subscription.create({
+    collegeId: college._id,
+    plan: 'enterprise',
+    amount: 0,
+    status: 'active',
+    billingCycle: 'yearly',
+    startDate: new Date(),
+    endDate: demoExpiry,
+  });
   // Also register alias code TECH001 for legacy references
   await College.updateOne(
     { code: 'TECH001' },
-    { $setOnInsert: { name: 'Vishva Institute of Technology', code: 'TECH001', email: 'admin@techuniversity.edu', phone: '+91-9876543210', address: 'Tech Campus, Electronic City', city: 'Bangalore', state: 'Karnataka', country: 'India', isActive: true, plan: 'enterprise', departments: DEPARTMENTS } },
+    { $setOnInsert: { name: 'Vishva Institute of Technology', code: 'TECH001', email: 'admin@techuniversity.edu', phone: '+91-9876543210', address: 'Tech Campus, Electronic City', city: 'Bangalore', state: 'Karnataka', country: 'India', isActive: true, plan: 'enterprise', planExpiry: demoExpiry, departments: DEPARTMENTS } },
     { upsert: true }
   );
 
@@ -682,6 +693,32 @@ async function seed() {
   console.log('   Student: student1@techuniversity.edu / Student@123');
   console.log('   Parent: parent1@example.com / Parent@123\n');
   await mongoose.connection.close();
+  process.exit(0);
+}
+
+function isLocalMongoUri(uri) {
+  if (!uri) return false;
+  return /^mongodb:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::\d+)?\//i.test(String(uri).trim());
+}
+
+const cliArgs = new Set(process.argv.slice(2));
+const allowProdSeed = cliArgs.has('--i-understand-production') && process.env.CONFIRM_DESTRUCTIVE_SEED === 'YES';
+const shouldApply = cliArgs.has('--apply') || cliArgs.has('--drop');
+const isDryRun = cliArgs.has('--dry-run') || !shouldApply;
+
+if (process.env.NODE_ENV === 'production' && !allowProdSeed && !cliArgs.has('--dry-run')) {
+  console.error('[Seeder BLOCKED] Refusing to run destructive seed in NODE_ENV=production without --i-understand-production and CONFIRM_DESTRUCTIVE_SEED=YES.');
+  process.exit(1);
+}
+
+if (!isLocalMongoUri(process.env.MONGO_URI) && !allowProdSeed && !isDryRun) {
+  console.error('[Seeder BLOCKED] Refusing to run destructive seed against a non-local MONGO_URI without --i-understand-production and CONFIRM_DESTRUCTIVE_SEED=YES.');
+  process.exit(1);
+}
+
+if (isDryRun) {
+  console.log('[Seeder DRY-RUN] Would connect to:', isLocalMongoUri(process.env.MONGO_URI) ? process.env.MONGO_URI : '<REMOTE_OR_REDACTED_URI>');
+  console.log('[Seeder DRY-RUN] Mode is read-only. Re-run with --apply on a local test database to seed synthetic data.');
   process.exit(0);
 }
 

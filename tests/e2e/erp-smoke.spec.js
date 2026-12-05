@@ -105,7 +105,7 @@ test.describe.serial('ERP smoke suite', () => {
 
   test('redirects protected routes to login', async ({ page }) => {
     await page.goto('/pages/super-admin/dashboard.html', { waitUntil: 'domcontentloaded' });
-    await expect(page).toHaveURL(/\/pages\/login\.html$/);
+    await expect(page).toHaveURL(/\/pages\/login\.html(\?redirect=.*)?$/);
   });
 
   test('super admin can create a college tenant', async ({ page }) => {

@@ -8,33 +8,36 @@ const Subject = require('../models/Subject');
 const { generateFeeReceipt, generateResultSheet, generateIdCard } = require('../services/pdfService');
 const { sendFeeReceiptEmail } = require('../services/emailService');
 const { getChildStudentIds } = require('../utils/accessControl');
+const { canonicalRole, isSuperAdmin, isAdminUser } = require('../middleware/rbac');
 
 const downloadFeeReceipt = asyncHandler(async (req, res) => {
-  const fee = await Fee.findOne({ _id: req.params.id, collegeId: req.user.collegeId }).populate('studentId');
+  const targetCollegeId = req.collegeId || req.user.collegeId;
+  const feeFilter = isSuperAdmin(req.user) && !targetCollegeId
+    ? { _id: req.params.id }
+    : { _id: req.params.id, collegeId: targetCollegeId };
+  const fee = await Fee.findOne(feeFilter).populate('studentId');
   if (!fee) {
     return res.status(404).json({ success: false, message: 'Fee record not found' });
   }
 
-  const feeOwnerId = String(fee.studentId?._id || fee.studentId);
+  const role = canonicalRole(req.user.role);
+  const feeOwnerId = String(fee.studentId?._id || fee.studentId || fee.userId || '');
 
-  if (req.user.role === 'student' && feeOwnerId !== String(req.user._id)) {
+  if (role === 'student' && feeOwnerId !== String(req.user._id)) {
     return res.status(403).json({ success: false, message: 'Access denied' });
   }
-  if (req.user.role === 'parent') {
+  if (role === 'parent') {
     const childIds = await getChildStudentIds(req);
     if (!childIds.includes(feeOwnerId)) {
       return res.status(403).json({ success: false, message: 'Access denied' });
     }
   }
-  // Faculty (and any other non-owning role) may not download student
-  // financial documents - restrict receipts to the payer and to staff with an
-  // explicit financial role.
-  if (!['student', 'parent', 'collegeAdmin', 'superadmin'].includes(req.user.role)) {
+  if (!['student', 'parent', 'college_admin', 'super_admin', 'accountant'].includes(role)) {
     return res.status(403).json({ success: false, message: 'Access denied: fee receipts are restricted to the student, their parent and college administrators' });
   }
 
-  const user = fee.studentId || await User.findById(fee.studentId);
-  const college = await College.findById(req.user.collegeId);
+  const user = fee.studentId || await User.findById(fee.studentId || fee.userId);
+  const college = await College.findById(fee.collegeId || targetCollegeId);
 
   const pdf = await generateFeeReceipt(fee, user, college);
 
@@ -44,13 +47,17 @@ const downloadFeeReceipt = asyncHandler(async (req, res) => {
 });
 
 const emailFeeReceipt = asyncHandler(async (req, res) => {
-  const fee = await Fee.findOne({ _id: req.params.id, collegeId: req.user.collegeId }).populate('studentId');
+  const targetCollegeId = req.collegeId || req.user.collegeId;
+  const feeFilter = isSuperAdmin(req.user) && !targetCollegeId
+    ? { _id: req.params.id }
+    : { _id: req.params.id, collegeId: targetCollegeId };
+  const fee = await Fee.findOne(feeFilter).populate('studentId');
   if (!fee) {
     return res.status(404).json({ success: false, message: 'Fee record not found' });
   }
 
-  const user = fee.studentId;
-  const college = await College.findById(req.user.collegeId);
+  const user = fee.studentId || await User.findById(fee.userId);
+  const college = await College.findById(fee.collegeId || targetCollegeId);
   const pdf = await generateFeeReceipt(fee, user, college);
 
   const result = await sendFeeReceiptEmail(user.email, user.name, fee, pdf);
@@ -63,21 +70,26 @@ const emailFeeReceipt = asyncHandler(async (req, res) => {
 
 const downloadResultSheet = asyncHandler(async (req, res) => {
   const { examId } = req.params;
+  const targetCollegeId = req.collegeId || req.user.collegeId;
 
-  const exam = await Exam.findOne({ _id: examId, collegeId: req.user.collegeId });
+  const examFilter = isSuperAdmin(req.user) && !targetCollegeId
+    ? { _id: examId }
+    : { _id: examId, collegeId: targetCollegeId };
+  const exam = await Exam.findOne(examFilter);
   if (!exam) {
     return res.status(404).json({ success: false, message: 'Exam not found' });
   }
 
-  const subject = await Subject.findOne({ _id: exam.subjectId, collegeId: req.user.collegeId }).populate('courseId', 'department');
+  const scopedCollegeId = exam.collegeId || targetCollegeId;
+  const subject = await Subject.findOne({ _id: exam.subjectId, collegeId: scopedCollegeId }).populate('courseId', 'department');
   const students = await User.find({
-    collegeId: req.user.collegeId,
+    collegeId: scopedCollegeId,
     role: 'student',
     ...(subject?.courseId?.department ? { department: subject.courseId.department } : {}),
     ...(exam.semester ? { semester: exam.semester } : {}),
   }).select('name email rollNo department semester').sort({ rollNo: 1 });
 
-  const results = await Result.find({ examId: exam._id, collegeId: req.user.collegeId }).select('studentId marksObtained totalMarks grade status');
+  const results = await Result.find({ examId: exam._id, collegeId: scopedCollegeId }).select('studentId marksObtained totalMarks grade status');
 
   const pdf = await generateResultSheet(exam, subject, students, results);
 
@@ -87,21 +99,22 @@ const downloadResultSheet = asyncHandler(async (req, res) => {
 });
 
 const downloadIdCard = asyncHandler(async (req, res) => {
-  const userId = req.params.userId || req.user._id;
+  const targetUserId = String(req.params.userId || req.user._id);
+  const selfId = String(req.user._id);
 
-  if (userId !== req.user._id.toString() && !['superadmin', 'collegeAdmin'].includes(req.user.role)) {
+  if (targetUserId !== selfId && !isAdminUser(req.user)) {
     return res.status(403).json({ success: false, message: 'Not authorized to download ID card for this user' });
   }
 
   const user = await User.findOne({
-    _id: userId,
-    ...(req.user.role === 'superadmin' ? {} : { collegeId: req.user.collegeId }),
-  }).select('-password');
+    _id: targetUserId,
+    ...(isSuperAdmin(req.user) ? {} : { collegeId: req.collegeId || req.user.collegeId }),
+  }).select('-password -passwordHash');
   if (!user) {
     return res.status(404).json({ success: false, message: 'User not found' });
   }
 
-  if (req.user.role === 'collegeAdmin' && user.collegeId?.toString() !== req.user.collegeId?.toString()) {
+  if (!isSuperAdmin(req.user) && String(user.collegeId || '') !== String(req.collegeId || req.user.collegeId || '')) {
     return res.status(403).json({ success: false, message: 'Not authorized: user belongs to a different college' });
   }
 

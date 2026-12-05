@@ -6,16 +6,17 @@ const helmet = require('helmet');
 const compression = require('compression');
 const fs = require('fs');
 const path = require('path');
-const { Server } = require('socket.io');
 const cluster = require('cluster');
 
 const { connectDB, disconnectDB } = require('./config/db');
 const { logger, requestLogger } = require('./config/logger');
+const { buildCorsOptions, getTrustProxyHops, assertProductionCorsConfigured } = require('./config/cors');
+const { createSocketServer } = require('./socket');
 const User = require('./models/User');
-const { verifyToken } = require('./config/jwt');
 const { generalLimiter } = require('./middleware/rateLimiter');
 const errorHandler = require('./middleware/errorMiddleware');
 const correlationId = require('./middleware/correlationId');
+const { dialectMiddleware } = require('./middleware/dialect');
 const sanitize = require('./middleware/sanitize');
 const { startAllJobs, stopAllJobs } = require('./jobs');
 
@@ -45,111 +46,15 @@ async function ensureSuperAdmin() {
 
 const app = express();
 const server = http.createServer(app);
-const allowedOrigins = (process.env.FRONTEND_URL || '')
-  .split(',')
-  .map((origin) => origin.trim().replace(/\/+$/, ''))
-  .filter(Boolean);
-const renderExternalUrl = (process.env.RENDER_EXTERNAL_URL || '').trim().replace(/\/+$/, '');
-const configuredOrigins = Array.from(new Set([
-  ...allowedOrigins,
-  ...(renderExternalUrl ? [renderExternalUrl] : []),
-]));
 const isProduction = process.env.NODE_ENV === 'production';
 const reactBuildDir = path.resolve(__dirname, '../frontend-react/dist');
 const legacyFrontendDir = path.resolve(__dirname, '../frontend');
 const frontendDir = fs.existsSync(path.join(reactBuildDir, 'index.html')) ? reactBuildDir : legacyFrontendDir;
 const frontendIndex = path.join(frontendDir, 'index.html');
-const localAllowedOrigins = [
-  'http://localhost:5000',
-  'https://localhost:5000',
-  'http://127.0.0.1:5000',
-  'https://127.0.0.1:5000',
-  `http://localhost:${process.env.PORT || 5000}`,
-  `https://localhost:${process.env.PORT || 5000}`,
-  `http://127.0.0.1:${process.env.PORT || 5000}`,
-  `https://127.0.0.1:${process.env.PORT || 5000}`,
-];
-const effectiveAllowedOrigins = Array.from(new Set([...configuredOrigins, ...localAllowedOrigins]));
+const corsOptions = buildCorsOptions();
 
-const corsOptions = {
-  origin(origin, callback) {
-    // Non-browser clients (curl, mobile apps, server-to-server) send no
-    // Origin header - those are not subject to CORS at all.
-    if (!origin) {
-      callback(null, true);
-      return;
-    }
-
-    // In production the allow-list is mandatory. Falling back to "allow
-    // everything" would let any website issue credentialed cross-origin
-    // requests against the API and read the responses.
-    if (!isProduction) {
-      callback(null, true);
-      return;
-    }
-
-    if (configuredOrigins.length === 0) {
-      logger.error('CORS: FRONTEND_URL / RENDER_EXTERNAL_URL are not configured - rejecting cross-origin requests');
-      callback(null, false);
-      return;
-    }
-
-    if (effectiveAllowedOrigins.includes(origin)) {
-      callback(null, true);
-      return;
-    }
-
-    logger.warn(`CORS: rejected cross-origin request from ${origin}`);
-    callback(null, false);
-  },
-  credentials: true,
-  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'X-Correlation-Id'],
-  maxAge: 600,
-};
-
-// Socket.io Setup
-const io = new Server(server, {
-  cors: {
-    origin: isProduction && configuredOrigins.length > 0 ? configuredOrigins : '*',
-    methods: ['GET', 'POST', 'PUT', 'DELETE'],
-    credentials: true,
-  },
-  // Bound the size of a single socket payload (a socket is an unauthenticated
-  // attack surface until the handshake token is validated).
-  maxHttpBufferSize: 1e6,
-  pingTimeout: 20000,
-  pingInterval: 25000,
-});
-
-const { setIO } = require('./utils/realtime');
-setIO(io);
-
-// Authenticate socket connections if token provided
-io.use((socket, next) => {
-  const token = socket.handshake.auth?.token ||
-    (socket.handshake.headers?.authorization && socket.handshake.headers.authorization.replace(/^Bearer\s+/i, '')) ||
-    socket.handshake.query?.token;
-
-  if (!token) {
-    // In production every socket must be authenticated - an anonymous socket
-    // is a free, unmonitored channel into the realtime layer.
-    if (isProduction) {
-      logger.warn('Socket connection rejected: no auth token supplied');
-      return next(new Error('Authentication required'));
-    }
-    return next();
-  }
-
-  try {
-    const decoded = verifyToken(token);
-    socket.user = decoded;
-  } catch (err) {
-    logger.warn('Socket connection rejected: invalid auth token', { error: err.message });
-    return next(new Error('Authentication failed: invalid token'));
-  }
-  next();
-});
+// Socket.io Setup (fail-closed auth, dual role rooms, college/live/localshare guards)
+const io = createSocketServer(server);
 
 // Pass Socket.io to req so routes can use it
 app.use((req, res, next) => {
@@ -159,9 +64,10 @@ app.use((req, res, next) => {
 
 // Middleware
 app.disable('x-powered-by');
-app.set('trust proxy', isProduction ? 2 : 1);
+app.set('trust proxy', getTrustProxyHops());
 app.use(compression({ level: 6, threshold: 1024 }));
 app.use(correlationId);
+app.use(dialectMiddleware());
 app.use(cors(corsOptions));
 app.use(helmet({
   crossOriginEmbedderPolicy: false,
@@ -190,12 +96,14 @@ app.use(helmet({
   hsts: isProduction ? { maxAge: 31536000, includeSubDomains: true, preload: true } : false,
 }));
 
-// Razorpay webhooks need the untouched raw body for signature verification.
-app.post(
-  '/api/razorpay/webhook',
-  express.raw({ type: 'application/json', limit: '2mb' }),
-  require('./controllers/razorpayWebhookController').handleRazorpayWebhook
-);
+// Razorpay webhooks need the untouched raw body for signature verification (website & Android paths).
+const razorpayRawBody = express.raw({ type: ['application/json', 'application/*+json'], limit: '2mb' });
+const razorpayWebhookHandler = (req, res, next) => {
+  if (Buffer.isBuffer(req.body)) req.rawBody = req.body;
+  return require('./controllers/razorpayWebhookController').handleRazorpayWebhook(req, res, next);
+};
+app.post('/api/razorpay/webhook', razorpayRawBody, razorpayWebhookHandler);
+app.post('/api/webhooks/razorpay', razorpayRawBody, razorpayWebhookHandler);
 
 app.use(express.json({ limit: '2mb' }));
 app.use(express.urlencoded({ extended: true, limit: '2mb' }));
@@ -264,6 +172,9 @@ app.get('/sitemap.xml', (req, res) => {
   res.sendFile(path.join(rootPublic, 'sitemap.xml'));
 });
 
+// ── Health check root alias ──────────────────────────
+app.use('/health', require('./routes/health'));
+
 // ── API v1 (preferred) ───────────────────────────────
 app.use('/api/v1', require('./routes/v1'));
 
@@ -318,6 +229,39 @@ app.use('/api/events', require('./routes/event'));
 app.use('/api/face', require('./routes/face'));
 app.use('/api/campus', require('./modules/campusRoutes'));
 app.use('/api/energy', require('./modules/energyRoutes'));
+app.use('/api/notes', require('./modules/notesRoutes'));
+app.use('/api/colleges', require('./routes/colleges'));
+app.use('/api/admin/users', require('./routes/adminUsers'));
+app.use('/api/admin/audit-log', require('./routes/adminAudit'));
+app.use('/api/academic', require('./routes/academicStructure'));
+app.use('/api/courses', require('./routes/courses'));
+app.use('/api/admin/courses', require('./routes/courses'));
+app.use('/api/dashboard', require('./routes/dashboard').dashboardRouter);
+app.use('/api/analytics', require('./routes/dashboard').analyticsRouter);
+app.use('/api/reminders', require('./routes/dashboard').remindersRouter);
+app.use('/api/announcements', require('./routes/announcements'));
+app.use('/api/classrooms', require('./routes/classroomsAndSchedules').classroomRouter);
+app.use('/api/schedules', require('./routes/classroomsAndSchedules').scheduleRouter);
+app.use('/api/generated-exams', require('./routes/generatedExamsAndQuestionBank').generatedExamsRouter);
+app.use('/api/question-bank', require('./routes/generatedExamsAndQuestionBank').questionBankRouter);
+app.use('/api/results', require('./routes/generatedExamsAndQuestionBank').resultsRouter);
+app.use('/api/admin/attendance', require('./routes/attendanceFacade').adminAttendanceRouter);
+app.use('/api/admin/notifications', require('./routes/attendanceFacade').adminNotificationsRouter);
+app.use('/api/college-payments', require('./routes/paymentsAndroid').collegePaymentsRouter);
+app.use('/api/admin/payments', require('./routes/paymentsAndroid').adminPaymentsRouter);
+app.use('/api/subscription', require('./routes/paymentsAndroid').subscriptionAliasRouter);
+app.use('/api/assets', require('./routes/campusOpsAndroid').assetsRouter);
+app.use('/api/maintenance', require('./routes/campusOpsAndroid').maintenanceRouter);
+app.use('/api/gatepass', require('./routes/campusOpsAndroid').gatepassRouter);
+app.use('/api/gate-passes', require('./routes/campusOpsAndroid').gatepassRouter);
+app.use('/api/canteen', require('./routes/campusOpsAndroid').canteenRouter);
+app.use('/api/admission', require('./routes/campusOpsAndroid').admissionRouter);
+app.use('/api/google', require('./routes/commsAndGoogle').googleRouter);
+app.use('/api/chat', require('./routes/commsAndGoogle').chatRouter);
+app.use('/api/localshare', require('./routes/commsAndGoogle').localShareRouter);
+app.use('/api/twilio/whatsapp', require('./routes/commsAndGoogle').whatsappRouter);
+app.use('/api/exam-prep', require('./routes/aiPrepCareer').examPrepRouter);
+app.use('/api/skills', require('./routes/aiPrepCareer').skillsRouter);
 
 // Fallback for frontend routing (SPA support)
 app.get('*', (req, res) => {
@@ -339,104 +283,15 @@ app.get('*', (req, res) => {
 // Global Error Handler
 app.use(errorHandler);
 
-// Socket.io Logic
-io.on('connection', (socket) => {
-  logger.info('Client connected', { socketId: socket.id, authenticated: Boolean(socket.user) });
-
-  if (socket.user && (socket.user.id || socket.user._id)) {
-    const authUserId = String(socket.user.id || socket.user._id);
-    socket.join(`user:${authUserId}`);
-    if (socket.user.role) socket.join(`role:${socket.user.role}`);
-    if (socket.user.collegeId) socket.join(`college:${socket.user.collegeId}`);
-    logger.debug('Authenticated socket auto-joined rooms', { socketId: socket.id, userId: authUserId, role: socket.user.role });
-  }
-
-  socket.on('join_room', (roomId) => {
-    if (!roomId || typeof roomId !== 'string' || roomId.length > 100) return;
-    const sanitizedRoom = roomId.replace(/[^a-zA-Z0-9_\-:]/g, '');
-    if (sanitizedRoom.startsWith('user:')) {
-      const targetUser = sanitizedRoom.replace(/^user:/, '');
-      const authUserId = socket.user ? String(socket.user.id || socket.user._id) : null;
-      // Private user rooms are never joinable by anybody but their owner -
-      // this must hold in every environment, not only in production.
-      if (!authUserId) {
-        logger.warn('Socket attempted to subscribe to a private user room without authentication', { socketId: socket.id, target: sanitizedRoom });
-        return;
-      }
-      if (authUserId !== targetUser) {
-        logger.warn('Socket attempted to subscribe to another user room', { socketId: socket.id, target: sanitizedRoom });
-        return;
-      }
-    }
-    if (sanitizedRoom.startsWith('college:') || sanitizedRoom.startsWith('role:')) {
-      const authUserId = socket.user ? String(socket.user.id || socket.user._id) : null;
-      if (!authUserId) {
-        logger.warn('Socket attempted to subscribe to an institutional room without authentication', { socketId: socket.id, room: sanitizedRoom });
-        return;
-      }
-      // A user may only join the college room of the college they belong to.
-      if (sanitizedRoom.startsWith('college:')) {
-        const targetCollege = sanitizedRoom.replace(/^college:/, '');
-        const ownCollege = socket.user.collegeId ? String(socket.user.collegeId) : null;
-        if (!ownCollege || ownCollege !== targetCollege) {
-          logger.warn('Socket attempted to subscribe to another college room', { socketId: socket.id, room: sanitizedRoom });
-          return;
-        }
-      }
-      // A user may only join the role room of the role they actually hold.
-      if (sanitizedRoom.startsWith('role:')) {
-        const targetRole = sanitizedRoom.replace(/^role:/, '');
-        if (!socket.user.role || socket.user.role !== targetRole) {
-          logger.warn('Socket attempted to subscribe to another role room', { socketId: socket.id, room: sanitizedRoom });
-          return;
-        }
-      }
-    }
-    socket.join(sanitizedRoom);
-    logger.debug('User joined room', { socketId: socket.id, roomId: sanitizedRoom });
-  });
-
-  socket.on('send_message', (data) => {
-    if (!data || !data.roomId || typeof data.roomId !== 'string') return;
-    const sanitizedRoom = data.roomId.replace(/[^a-zA-Z0-9_\-:]/g, '');
-    // Messages may only be broadcast to rooms the sender has actually joined.
-    if (!socket.rooms.has(sanitizedRoom)) {
-      logger.warn('Socket attempted to broadcast to a room it has not joined', { socketId: socket.id, roomId: sanitizedRoom });
-      return;
-    }
-    const payload = {
-      ...data,
-      roomId: sanitizedRoom,
-      senderId: socket.user ? (socket.user.id || socket.user._id) : (data.senderId || 'anonymous'),
-      timestamp: new Date().toISOString(),
-    };
-    io.to(sanitizedRoom).emit('receive_message', payload);
-  });
-
-  socket.on('join_user', (userId) => {
-    if (socket.user && (socket.user.id || socket.user._id)) {
-      const authUserId = String(socket.user.id || socket.user._id);
-      socket.join(`user:${authUserId}`);
-      logger.debug('Authenticated user joined personal room', { socketId: socket.id, userId: authUserId });
-    } else {
-      // Never allow a socket to subscribe to somebody else's private channel.
-      logger.warn('Unauthenticated socket attempted to subscribe to a private user channel', { socketId: socket.id });
-    }
-  });
-
-  socket.on('disconnect', () => {
-    logger.debug('Client disconnected', { socketId: socket.id });
-  });
-});
-
 const PORT = process.env.PORT || 5000;
 
 async function startServer() {
   try {
+    assertProductionCorsConfigured();
     await connectDB();
     await ensureSuperAdmin();
     if (!cluster.isWorker) {
-      startAllJobs();
+      await startAllJobs();
     }
     server.listen(PORT, () => {
       logger.info(`Worker ${cluster.isWorker ? cluster.worker.id : 'master'} running in ${process.env.NODE_ENV || 'development'} mode on port ${PORT}`);
@@ -463,9 +318,9 @@ async function shutdown(signal) {
   }, 15000).unref();
 }
 
-// Start server only when running directly (not as Vercel serverless)
+// Start server only when running directly (not as Vercel serverless or in-process tests)
 const isVercel = process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME;
-if (!isVercel) {
+if (!isVercel && process.env.DISABLE_AUTO_START !== 'true') {
   process.on('SIGINT', () => shutdown('SIGINT'));
   process.on('SIGTERM', () => shutdown('SIGTERM'));
 
@@ -480,6 +335,10 @@ if (!isVercel) {
 
   startServer();
 }
+
+app.server = server;
+app.io = io;
+app.startServer = startServer;
 
 // Export for Vercel serverless
 module.exports = app;

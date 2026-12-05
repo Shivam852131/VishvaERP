@@ -1,6 +1,6 @@
 const express = require('express');
 const { protect } = require('../middleware/auth');
-const { authorize } = require('../middleware/rbac');
+const { authorize, sameCollege } = require('../middleware/rbac');
 const { aiLimiter } = require('../middleware/rateLimiter');
 const {
   askAI, streamAI, getSystemPrompt, buildPrompt,
@@ -10,7 +10,10 @@ const {
 const router = express.Router();
 
 router.use(protect);
+router.use(sameCollege);
 router.use(aiLimiter);
+
+router.use('/', require('./aiPrepCareer').aiAndroidExtRouter);
 
 // ─────────────────────── CHAT ENDPOINTS ───────────────────────
 

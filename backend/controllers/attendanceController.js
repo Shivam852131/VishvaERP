@@ -9,6 +9,7 @@ const { parseSemester, regexFilter } = require('../utils/parseHelpers');
 const { resolveAuthorizedStudentId } = require('../utils/accessControl');
 const { logAudit } = require('../services/auditService');
 const { sendParentNotification } = require('../services/parentNotificationService');
+const { isSuperAdmin } = require('../middleware/rbac');
 
 const SMART_PRESENCE_TTL_MINUTES = 90;
 const TEACHER_HEARTBEAT_GRACE_MINUTES = 5;
@@ -272,7 +273,7 @@ const resolveAuthorizedStudentIdForRequest = async (req, rawId) => {
   const studentId = await resolveAuthorizedStudentId(req, rawId);
   if (!studentId) return null;
   // Defence in depth: the student must live in the caller's college.
-  if (req.user.role !== 'superadmin') {
+  if (!isSuperAdmin(req.user)) {
     const exists = await User.findOne({ _id: studentId, collegeId: req.user.collegeId }).select('_id').lean();
     if (!exists) {
       const error = new Error('Access denied: student not found in your college');
@@ -296,7 +297,7 @@ const getStudentAttendanceSummary = asyncHandler(async (req, res) => {
     computeStudentSummary(collegeId, studentId, subjectId),
     User.findOne({
       _id: studentId,
-      ...(req.user.role === 'superadmin' ? {} : { collegeId: req.user.collegeId }),
+      ...(isSuperAdmin(req.user) ? {} : { collegeId: req.user.collegeId }),
     }).select('name rollNo department semester')
   ]);
   res.json({ success: true, summary, student: studentDoc });

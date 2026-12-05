@@ -31,6 +31,9 @@ router.route('/')
   .get(authorize('collegeAdmin', 'superadmin', 'student', 'faculty', 'parent'), getRoutes)
   .post(authorize('collegeAdmin', 'superadmin'), addRoute);
 
+// Mount Android transport extensions (/routes, /stats, /my-route, /enroll, /deenroll/:routeId) BEFORE /:id
+router.use('/', require('./campusOpsAndroid').transportExtRouter);
+
 // Single route operations
 router.route('/:id')
   .get(authorize('collegeAdmin', 'superadmin', 'student', 'faculty', 'parent'), getRouteById)

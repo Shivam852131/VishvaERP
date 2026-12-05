@@ -34,9 +34,24 @@ function getRazorpay() {
   return platformRazorpay;
 }
 
-async function getCollegeRazorpayConfig(collegeId) {
+async function hasActiveCollegePaymentConfig(collegeId) {
+  if (!collegeId) return false;
+  const config = await PaymentConfig.findOne({ collegeId, status: 'active' }).select('keyId').lean();
+  return Boolean(config && config.keyId);
+}
+
+async function getCollegeRazorpayConfig(collegeId, options = {}) {
+  const allowPlatformFallback = options.allowPlatformFallback !== undefined
+    ? Boolean(options.allowPlatformFallback)
+    : process.env.ALLOW_PLATFORM_FEE_FALLBACK === 'true';
+
   if (!collegeId) {
-    return getPlatformRazorpayConfig();
+    if (!allowPlatformFallback) {
+      const err = new Error('College payment gateway not configured. Contact your administrator.');
+      err.statusCode = 400;
+      throw err;
+    }
+    return { ...getPlatformRazorpayConfig(), isCollegeSpecific: false };
   }
 
   const config = await PaymentConfig.findOne({ collegeId, status: 'active' });
@@ -47,12 +62,20 @@ async function getCollegeRazorpayConfig(collegeId) {
         keyId: secrets.keyId,
         keySecret: secrets.keySecret,
         webhookSecret: secrets.webhookSecret,
+        mode: config.mode || 'test',
+        status: config.status || 'active',
         isCollegeSpecific: true,
       };
     }
   }
 
-  // Backward-compatibility fallback to platform credentials if college has not configured custom gateway
+  if (!allowPlatformFallback) {
+    const err = new Error('Payment gateway not configured for your college. Contact your administrator.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  console.warn(`[Razorpay] WARNING: Falling back to platform Razorpay credentials for college ${collegeId} (ALLOW_PLATFORM_FEE_FALLBACK=true).`);
   return { ...getPlatformRazorpayConfig(), isCollegeSpecific: false };
 }
 
@@ -123,8 +146,13 @@ function verifyRazorpayWebhookSignature(rawBody, signature, secret) {
 }
 
 async function verifyCollegeWebhookSignature(rawBody, signature, collegeId) {
-  const config = await getCollegeRazorpayConfig(collegeId);
-  return verifyRazorpayWebhookSignature(rawBody, signature, config.webhookSecret || config.keySecret);
+  if (!collegeId) return false;
+  const config = await PaymentConfig.findOne({ collegeId });
+  if (!config) return false;
+  const secrets = config.getDecryptedSecrets();
+  const secret = secrets.webhookSecret || '';
+  if (!secret) return false;
+  return verifyRazorpayWebhookSignature(rawBody, signature, secret);
 }
 
 async function fetchRazorpayOrder(orderId, collegeId = null) {
@@ -211,10 +239,12 @@ module.exports = {
   fetchRazorpayOrder,
   fetchRazorpayPayment,
   getRazorpay,
+  getPlatformRazorpayConfig,
   getRazorpayKeyId,
   getCollegeRazorpay,
   getCollegeRazorpayKeyId,
   getCollegeRazorpayConfig,
+  hasActiveCollegePaymentConfig,
   toLocalPaymentStatus,
   verifyRazorpaySignature,
   verifyCollegeRazorpaySignature,

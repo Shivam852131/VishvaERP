@@ -635,7 +635,7 @@
   }
 
   function exportLeaveReport() {
-    window.open('/api/hr/leaves/export', '_blank');
+    window.api.openProtectedDownload('/api/hr/leaves/export').catch((err) => alert(err.message || 'Export failed'));
   }
 
   document.addEventListener('DOMContentLoaded', () => {

@@ -3,6 +3,7 @@ const Notice = require('../models/Notice');
 const { emitDataChange } = require('../utils/realtime');
 const { logAudit } = require('../services/auditService');
 const { regexFilter } = require('../utils/parseHelpers');
+const { isCollegeAdmin, toWebsiteRole } = require('../middleware/rbac');
 
 const typeMap = {
   academic: 'exam',
@@ -49,10 +50,12 @@ const getNotices = asyncHandler(async (req, res) => {
     query.type = typeMap[type] || type;
   }
 
-  if (req.user.role !== 'collegeAdmin') {
+  if (!isCollegeAdmin(req.user)) {
+    const webRole = toWebsiteRole(req.user.role);
     query.$or = [
       { targetRoles: 'all' },
       { targetRoles: req.user.role },
+      { targetRoles: webRole },
     ];
   }
 

@@ -5,6 +5,10 @@ const { requireSubscription } = require('../middleware/subscription');
 const {
   createExam,
   getExams,
+  updateExam,
+  deleteExam,
+  getHallTicket,
+  generateExamPaper,
   addResults,
   getStudentResults,
   getResultSheet,
@@ -25,10 +29,21 @@ router.route('/')
 
 router.get('/analytics', authorize('faculty', 'collegeAdmin'), getExamAnalytics);
 router.get('/template', authorize('faculty', 'collegeAdmin'), exportExamCSVTemplate);
+router.post('/generate', authorize('faculty', 'collegeAdmin', 'superadmin'), generateExamPaper);
 router.post('/results', authorize('collegeAdmin', 'faculty'), addResults);
 router.get('/results-sheet', authorize('faculty', 'collegeAdmin'), getResultSheet);
+router.get('/results/me', authorize('student'), (req, res, next) => {
+  req.params.studentId = String(req.user._id);
+  return getStudentResults(req, res, next);
+});
 
 // Student/Parent view results
 router.get('/results/:studentId?', authorize('student', 'parent', 'faculty', 'collegeAdmin'), getStudentResults);
+
+// Specific exam routes
+router.get('/:id/hall-ticket', authorize('student'), getHallTicket);
+router.route('/:id')
+  .put(authorize('faculty', 'collegeAdmin', 'superadmin'), updateExam)
+  .delete(authorize('faculty', 'collegeAdmin', 'superadmin'), deleteExam);
 
 module.exports = router;

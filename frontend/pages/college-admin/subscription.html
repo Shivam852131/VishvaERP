@@ -866,7 +866,7 @@
     }catch(e){showSubPaymentStatus('Could not initiate payment: '+e.message,'error');paymentInProgress=false;}
   }
 
-  window.downloadReceipt=function(pid){showToast('Downloading receipt...','info');window.open('/api/subscriptions/receipts/'+pid,'_blank')};
+  window.downloadReceipt=function(pid){showToast('Downloading receipt...','info');window.api.openProtectedDownload('/api/subscriptions/receipts/'+pid).catch(function(e){showToast(e.message||'Download failed','error');});};
   window.downloadLatestReceipt=function(){const last=payments.find(p=>p.status==='success');if(last)downloadReceipt(last.paymentId);else showToast('No receipts available','info')};
   window.exportPayments=function(){
     if(!payments.length){showToast('No payments to export','info');return;}

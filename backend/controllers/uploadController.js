@@ -1,9 +1,32 @@
 const path = require('path');
 const fs = require('fs');
+const { v4: uuidv4 } = require('uuid');
 const asyncHandler = require('../middleware/asyncHandler');
 const { createAvatar, processImage, saveFile, deleteFile, getDir } = require('../services/fileService');
 const { verifyMagicBytes, pickSubdir } = require('../middleware/upload');
+const { isSuperAdmin, isCollegeAdmin } = require('../middleware/rbac');
 const Upload = require('../models/Upload');
+
+function sniffBase64ImageBuffer(rawInput) {
+  const trimmed = String(rawInput || '').trim();
+  const dataUriMatch = trimmed.match(/^data:(image\/(?:jpeg|jpg|png|webp|gif));base64,([A-Za-z0-9+/=\s]+)$/i);
+  const base64Body = dataUriMatch ? dataUriMatch[2].replace(/\s+/g, '') : trimmed.replace(/\s+/g, '');
+  if (!base64Body || !/^[A-Za-z0-9+/]+={0,2}$/.test(base64Body)) {
+    throw new Error('Invalid base64 image payload');
+  }
+  const buf = Buffer.from(base64Body, 'base64');
+  if (!buf.length || buf.length > 5 * 1024 * 1024) {
+    throw new Error('Image exceeds 5 MB limit');
+  }
+  const isJpeg = buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+  const isPng = buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47;
+  const isGif = buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46;
+  const isWebp = buf.length >= 12 && buf.slice(0, 4).toString('ascii') === 'RIFF' && buf.slice(8, 12).toString('ascii') === 'WEBP';
+  if (!isJpeg && !isPng && !isGif && !isWebp) {
+    throw new Error('File content is not a valid JPEG, PNG, GIF, or WebP image');
+  }
+  return buf;
+}
 
 /** Record who uploaded a file so deletion can be authorised later. */
 async function registerUpload(req, { url, filename, originalName, mimetype, size, subdir }) {
@@ -66,6 +89,30 @@ const uploadAvatar = asyncHandler(async (req, res) => {
 });
 
 const uploadImage = asyncHandler(async (req, res) => {
+  if (!req.file && req.body?.image) {
+    const rawFolder = String(req.body.folder || 'general').toLowerCase().replace(/[^a-z0-9_-]/g, '');
+    req.query = { ...(req.query || {}), subdir: rawFolder || 'general' };
+    const subdir = pickSubdir(req);
+    const rawBuf = sniffBase64ImageBuffer(req.body.image);
+    const processed = await processImage(rawBuf);
+    const filename = `${uuidv4()}.jpg`;
+    const url = await saveFile(processed, subdir, filename);
+
+    await registerUpload(req, {
+      url,
+      filename,
+      originalName: filename,
+      mimetype: 'image/jpeg',
+      size: processed.length,
+      subdir,
+    });
+
+    if (req.clientDialect === 'android') {
+      return res.json({ ok: true, url, public_id: url });
+    }
+    return res.json({ success: true, ok: true, message: 'Image uploaded', url, public_id: url });
+  }
+
   if (!req.file) {
     return res.status(400).json({ success: false, message: 'No file uploaded' });
   }
@@ -86,6 +133,9 @@ const uploadImage = asyncHandler(async (req, res) => {
     subdir,
   });
 
+  if (req.clientDialect === 'android') {
+    return res.json({ ok: true, url, public_id: url });
+  }
   res.json({ success: true, message: 'Image uploaded', url });
 });
 
@@ -167,30 +217,39 @@ const uploadMultiple = asyncHandler(async (req, res) => {
 });
 
 const deleteUpload = asyncHandler(async (req, res) => {
-  const { url } = req.body;
-  if (!url || typeof url !== 'string') {
+  const targetUrl = req.body?.url || req.body?.public_id;
+  if (!targetUrl || typeof targetUrl !== 'string') {
     return res.status(400).json({ success: false, message: 'File URL is required' });
   }
 
-  if (url.includes('..') || url.includes('\0')) {
+  if (targetUrl.includes('..') || targetUrl.includes('\0')) {
     return res.status(400).json({ success: false, message: 'Invalid file URL: path traversal prohibited' });
   }
 
   try {
-    // Ownership check: only the uploader (or a college admin / superadmin) may
-    // delete a file. Prevents cross-user file destruction.
-    const record = await Upload.findOne({ url: url.replace(/^\/+/, '/') })
-      .catch(() => null);
+    const normalizedUrl = targetUrl.replace(/^\/+/, '/');
+    const record = await Upload.findOne({ url: normalizedUrl }).catch(() => null);
 
-    const isPrivileged = req.user.role === 'superadmin' || req.user.role === 'collegeAdmin';
-    if (record && !isPrivileged && String(record.uploadedBy) !== String(req.user._id)) {
-      return res.status(403).json({ success: false, message: 'Access denied: you can only delete your own uploads' });
-    }
-    if (!record && !isPrivileged) {
-      return res.status(403).json({ success: false, message: 'Access denied: unknown upload' });
+    const superAdmin = isSuperAdmin(req.user);
+    const collegeAdmin = isCollegeAdmin(req.user);
+
+    // SEC-09 fix: non-superadmin users (including collegeAdmin) can only delete
+    // registered files inside their own college; ordinary users only their own uploads.
+    if (!superAdmin) {
+      if (!record) {
+        return res.status(403).json({ success: false, message: 'Access denied: unknown upload' });
+      }
+      const callerCollege = String(req.collegeId || req.user.collegeId || '');
+      const recordCollege = record.collegeId ? String(record.collegeId) : '';
+      if (!callerCollege || recordCollege !== callerCollege) {
+        return res.status(403).json({ success: false, message: 'Access denied: upload belongs to a different college' });
+      }
+      if (!collegeAdmin && String(record.uploadedBy) !== String(req.user._id)) {
+        return res.status(403).json({ success: false, message: 'Access denied: you can only delete your own uploads' });
+      }
     }
 
-    const deleted = await deleteFile(url);
+    const deleted = await deleteFile(targetUrl);
     if (!deleted) {
       return res.status(404).json({ success: false, message: 'File not found or already removed' });
     }
@@ -199,6 +258,9 @@ const deleteUpload = asyncHandler(async (req, res) => {
       await Upload.deleteOne({ _id: record._id }).catch(() => {});
     }
 
+    if (req.clientDialect === 'android') {
+      return res.json({ ok: true });
+    }
     res.json({ success: true, message: 'File deleted' });
   } catch (error) {
     res.status(400).json({ success: false, message: error.message });

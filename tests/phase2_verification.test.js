@@ -99,6 +99,7 @@ console.log('\n[3/4] Testing PAY-01: Payment Gateway Encryption & Separation...'
 
 test('AES-256-GCM encryption properly encrypts and decrypts Razorpay key secret', () => {
   const rawSecret = 'rzp_sec_live_topsecret998877';
+  process.env.MASTER_ENCRYPTION_KEY = process.env.MASTER_ENCRYPTION_KEY || 'test-master-encryption-key-0123456789abcdef0123456789abcdef';
   const encrypted = encrypt(rawSecret);
   assert(isEncrypted(encrypted), 'Result must match AES-256-GCM encrypted format');
   assert.notStrictEqual(encrypted, rawSecret);

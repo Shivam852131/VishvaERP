@@ -6,6 +6,7 @@ const { emitDataChange } = require('../utils/realtime');
 const { regexFilter } = require('../utils/parseHelpers');
 const { buildUpdate } = require('../utils/safeUpdate');
 const { getChildStudentIds, NO_MATCH } = require('../utils/accessControl');
+const { isAdminUser } = require('../middleware/rbac');
 
 /**
  * Build the mongo filter for a loan record.
@@ -74,6 +75,16 @@ const getBooks = asyncHandler(async (req, res) => {
     Book.find(query).sort({ title: 1 }).skip(skip).limit(Number(limit)),
     Book.countDocuments(query),
   ]);
+
+  if (req.clientDialect === 'android') {
+    res.setHeader('X-Total-Count', String(total));
+    return res.json(books.map((b) => ({
+      ...b.toObject(),
+      id: String(b._id),
+      total: b.totalCopies || 1,
+      available: b.availableCopies ?? 0,
+    })));
+  }
 
   res.json({
     success: true,
@@ -272,10 +283,20 @@ const returnBook = asyncHandler(async (req, res) => {
     const daysLate = Math.ceil((record.returnDate - record.dueDate) / (1000 * 60 * 60 * 24));
     record.fine = daysLate * 10;
   }
+  if (req.body?.waiveFine && isAdminOrStaff(req.user)) {
+    record.fine = 0;
+  }
   await record.save();
 
   await Book.findByIdAndUpdate(record.bookId, { $inc: { availableCopies: 1 } });
   logAudit(req, 'update', 'library-return', { resourceId: record._id, description: `Returned book: ${record.bookId?.title || 'Book'}. Fine: ₹${record.fine || 0}` });
+  if (req.clientDialect === 'android') {
+    return res.json({
+      message: 'Book returned successfully',
+      fine: record.fine || 0,
+      returnDate: record.returnDate,
+    });
+  }
   res.json({
     success: true,
     message: record.fine > 0 ? `Returned. Overdue Fine: ₹${record.fine}` : 'Returned successfully',
@@ -336,6 +357,11 @@ const getIssueRecords = asyncHandler(async (req, res) => {
     LibraryRecord.countDocuments(query),
   ]);
 
+  if (req.clientDialect === 'android') {
+    res.setHeader('X-Total-Count', String(total));
+    return res.json(records.map((r) => ({ ...r.toObject(), id: String(r._id) })));
+  }
+
   res.json({
     success: true,
     records,
@@ -362,6 +388,11 @@ const getMyIssues = asyncHandler(async (req, res) => {
     }
     return obj;
   });
+
+  if (req.clientDialect === 'android') {
+    res.setHeader('X-Total-Count', String(enriched.length));
+    return res.json(enriched.map((r) => ({ ...r, id: String(r._id) })));
+  }
 
   res.json({ success: true, records: enriched, data: enriched });
 });
@@ -393,7 +424,7 @@ const getLibraryStats = asyncHandler(async (req, res) => {
 
   // Institution-wide fine revenue is a financial metric - it is only exposed
   // to college administrators and super admins.
-  if (['collegeAdmin', 'superadmin'].includes(req.user.role)) {
+  if (isAdminUser(req.user)) {
     stats.totalFineCollected = fineSum[0]?.total || 0;
   }
 
@@ -411,6 +442,14 @@ const getLibraryStats = asyncHandler(async (req, res) => {
     success: true,
     stats,
     data: stats,
+    ...(req.clientDialect === 'android' ? {
+      total_titles: stats.totalBooks,
+      total_copies: stats.availableCopies + stats.currentlyIssued,
+      available_copies: stats.availableCopies,
+      issued_count: stats.currentlyIssued,
+      overdue_count: stats.overdue,
+      total_fines: stats.totalFineCollected || 0,
+    } : {}),
   });
 });
 
@@ -443,6 +482,48 @@ const exportLibraryReport = asyncHandler(async (req, res) => {
   res.status(200).send(csv);
 });
 
+const isAdminOrStaff = (user) => isAdminUser(user) || String(user?.role || '').toLowerCase() === 'faculty';
+
+const adminIssueBook = asyncHandler(async (req, res) => {
+  const { bookId, student_id, studentId, userId, dueDate } = req.body || {};
+  const identifier = student_id || studentId || userId;
+  if (!bookId || !identifier) {
+    return res.status(400).json({ success: false, message: 'Book ID and Student identifier are required' });
+  }
+  const mongoose = require('mongoose');
+  const orQuery = [{ studentCode: identifier }, { rollNo: identifier }, { email: String(identifier).toLowerCase() }];
+  if (mongoose.Types.ObjectId.isValid(String(identifier))) orQuery.unshift({ _id: identifier });
+  const targetUser = await User.findOne({ collegeId: req.user.collegeId, $or: orQuery });
+  if (!targetUser) return res.status(404).json({ success: false, message: 'Student not found' });
+
+  const book = await Book.findOne({ _id: bookId, collegeId: req.user.collegeId, isActive: true });
+  if (!book) return res.status(404).json({ success: false, message: 'Book not found' });
+  if (book.availableCopies <= 0) return res.status(400).json({ success: false, message: 'No copies currently available' });
+
+  const existing = await LibraryRecord.findOne({
+    collegeId: req.user.collegeId,
+    bookId: book._id,
+    userId: targetUser._id,
+    status: { $in: ['issued', 'overdue', 'reserved'] },
+  });
+  if (existing) return res.status(409).json({ success: false, message: 'Student already has this book issued' });
+
+  const resolvedDue = dueDate ? new Date(dueDate) : new Date(Date.now() + 14 * 24 * 60 * 60 * 1000);
+  const record = await LibraryRecord.create({
+    collegeId: req.user.collegeId,
+    bookId: book._id,
+    userId: targetUser._id,
+    issuedDate: new Date(),
+    dueDate: resolvedDue,
+    status: 'issued',
+  });
+  await Book.findByIdAndUpdate(book._id, { $inc: { availableCopies: -1 } });
+
+  const payload = { ...record.toObject(), student_name: targetUser.name };
+  if (req.clientDialect === 'android') return res.status(201).json(payload);
+  res.status(201).json({ success: true, record: payload, data: payload });
+});
+
 module.exports = {
   addBook,
   getBooks,
@@ -451,6 +532,7 @@ module.exports = {
   updateBook,
   deleteBook,
   issueBook,
+  adminIssueBook,
   reserveBook,
   renewBook,
   returnBook,

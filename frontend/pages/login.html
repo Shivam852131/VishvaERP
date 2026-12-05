@@ -799,11 +799,12 @@
     return fallback;
   }
 
-  // Robust API URL detection (supporting localhost, local IPs, file protocol fallback, and cloud)
-  const BACKEND_ORIGIN = window.location.hostname.endsWith('vercel.app')
-    ? 'https://vishvaerp.onrender.com'
-    : (window.location.protocol === 'file:' ? 'http://localhost:5000' : '');
-  const API_URL = `${BACKEND_ORIGIN}/api`;
+  // Robust API URL detection (supporting runtime override, localhost, file fallback, and cloud)
+  const BACKEND_ORIGIN = window.__VISHVA_BACKEND_ORIGIN__
+    || document.querySelector('meta[name="vishva-backend-origin"]')?.getAttribute('content')
+    || (window.location.hostname.endsWith('vercel.app') ? 'https://vishvaerp.onrender.com' : (window.location.protocol === 'file:' ? 'http://localhost:5000' : ''));
+  window.BACKEND_ORIGIN = String(BACKEND_ORIGIN || '').replace(/\/$/, '');
+  const API_URL = `${window.BACKEND_ORIGIN}/api`;
 
   const GOOGLE_CLIENT_ID = '429796170500-daln01cn92kqh72vq46uumd8p7cgfg7l.apps.googleusercontent.com';
 
@@ -872,7 +873,7 @@
     checkActiveSession();
     // The demo credential panel is only rendered when the server allows it.
     loadPublicConfig().then(() => {
-      if (demoAccountsAllowed) fillCurrentDemoAccount();
+      if (demoAccountsAllowed) fillCurrentDemoAccount(true);
     });
   });
 
@@ -1002,17 +1003,20 @@
     fillCurrentDemoAccount();
   }
 
-  function fillCurrentDemoAccount() {
+  function fillCurrentDemoAccount(onlyIfEmpty = false) {
     if (!demoAccountsAllowed) return;
     const cred = DEMO_ACCOUNTS[selectedRole];
     if (cred) {
       const emailInput = document.getElementById('email');
       const passInput = document.getElementById('password');
+      if (onlyIfEmpty && ((emailInput && emailInput.value.trim()) || (passInput && passInput.value))) {
+        return;
+      }
       if (emailInput) emailInput.value = cred.email;
       if (passInput) passInput.value = cred.password;
       
       const otpEmail = document.getElementById('otpEmail');
-      if (otpEmail) otpEmail.value = cred.email;
+      if (otpEmail && (!onlyIfEmpty || !otpEmail.value.trim())) otpEmail.value = cred.email;
     }
   }
 

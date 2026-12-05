@@ -36,6 +36,9 @@ router.use(sameCollege);
 router.post('/mark', authorize('faculty', 'collegeAdmin'), markAttendance);
 router.get('/', authorize('faculty', 'collegeAdmin', 'student', 'parent'), getAttendance);
 
+// Mount Android-compatible /api/attendance/* session, check-in, analytics, leave & correction facade BEFORE /:id catch-alls
+router.use('/', require('./attendanceFacade').attendanceFacadeRouter);
+
 // ── Correction ──────────────────────────────────
 router.patch('/:id/correct', authorize('faculty', 'collegeAdmin'), correctAttendanceRecord);
 

@@ -9,6 +9,7 @@ const PlatformSetting = require('../models/PlatformSetting');
 const Subscription = require('../models/Subscription');
 const AuditLog = require('../models/AuditLog');
 const mongoose = require('mongoose');
+const { isSuperAdmin } = require('../middleware/rbac');
 const crypto = require('crypto');
 const { emitDataChange } = require('../utils/realtime');
 const { logAudit } = require('../services/auditService');
@@ -23,8 +24,9 @@ const { buildUpdate } = require('../utils/safeUpdate');
  * turns a read-only admin view into a credential leak.
  */
 const SENSITIVE_FIELDS = {
-  users: ['password', 'tokenVersion', 'googleId', 'resetPasswordToken', 'resetPasswordExpire'],
+  users: ['password', 'passwordHash', 'tokenVersion', 'googleId', 'resetPasswordToken', 'resetPasswordExpire', 'twoFactorSecret', 'refreshTokens'],
   otps: ['otp'],
+  paymentconfigs: ['razorpayKeySecretEncrypted', 'razorpayWebhookSecretEncrypted'],
 };
 
 /**
@@ -45,17 +47,27 @@ const redactSensitive = (collection, docs) => {
 };
 
 const ALL_COLLECTIONS = [
-  'users', 'colleges', 'subscriptions', 'payments', 'auditlogs', 'platformsettings',
-  'broadcasts', 'otps', 'fees', 'feestructures', 'attendances', 'leaves',
-  'courses', 'subjects', 'exams', 'results', 'timetables', 'examtemplates',
+  'users', 'colleges', 'subscriptions', 'payments', 'paymentconfigs', 'feepayments',
+  'paymentreceipts', 'processedpayments', 'webhooklogs', 'wallettransactions', 'wallettopuporders',
+  'auditlogs', 'securityauditlogs', 'platformsettings',
+  'broadcasts', 'otps', 'fees', 'feestructures', 'attendances', 'attendancesessions',
+  'attendancerollentries', 'attendancerecords', 'attendanceauditlogs', 'faceprofiles', 'leaves',
+  'courses', 'programs', 'branches', 'sections', 'academicsessions', 'facultyassignments',
+  'studentenrollments', 'courseenrollments', 'subjects', 'exams', 'generatedexams',
+  'generatedquestionpapers', 'results', 'timetables', 'examtemplates',
   'questionbanks', 'notes', 'assignments', 'submissions', 'liveclasssessions',
-  'notices', 'events', 'communications', 'messages', 'notifications',
-  'transports', 'hostels', 'rooms', 'studentprofiles', 'skillassessments',
+  'notices', 'announcements', 'events', 'schedules', 'reminders',
+  'communications', 'messages', 'notifications',
+  'transports', 'hostels', 'rooms', 'assets', 'assetmaintenances', 'gatepasses',
+  'canteenitems', 'canteenorders', 'admissionapplications', 'studentprofiles', 'skillassessments',
   'assessmentattempts', 'placementcompanies', 'placementjobs', 'placementapplications',
   'placementdrives', 'alumni', 'alumnidonations', 'alumnievents',
   'campusresources', 'campussensors', 'sensorreadings', 'energylogs', 'sustainabilitygoals',
-  'grievances', 'feedbacks', 'inventories', 'mentorships', 'mentorsessions',
-  'classroomlocations', 'locationconsents', 'livepresences',
+  'grievances', 'feedbacks', 'inventories', 'mentorships', 'mentorshipconnections',
+  'mentorshipgoals', 'mentors', 'mentorsessions', 'studentskills', 'skillendorsements',
+  'studentcertifications', 'studentprojects', 'aisessions', 'aimessages', 'studyplans',
+  'aiassignmentchecks', 'interviewquestions', 'classroomlocations', 'locationconsents',
+  'livepresences', 'classrooms', 'googleworkspaceconfigs', 'googlesheetsyncqueues',
 ];
 
 const DELETABLE_COLLECTIONS = new Set([
@@ -406,7 +418,7 @@ const resetUserPassword = asyncHandler(async (req, res) => {
 const toggleUser = asyncHandler(async (req, res) => {
     const user = await User.findById(req.params.id);
     if (!user) return res.status(404).json({ success: false, message: 'User not found' });
-    if (user.role === 'superadmin') return res.status(403).json({ success: false, message: 'Cannot deactivate superadmin' });
+    if (isSuperAdmin(user)) return res.status(403).json({ success: false, message: 'Cannot deactivate superadmin' });
     user.isActive = !user.isActive;
     await user.save();
     emitDataChange(req, { roles: ['superadmin'], resource: 'users', action: 'toggled', collegeId: user.collegeId ? String(user.collegeId) : null });
@@ -417,7 +429,7 @@ const toggleUser = asyncHandler(async (req, res) => {
 const deleteUser = asyncHandler(async (req, res) => {
     const user = await User.findById(req.params.id);
     if (!user) return res.status(404).json({ success: false, message: 'User not found' });
-    if (user.role === 'superadmin') return res.status(403).json({ success: false, message: 'Cannot delete superadmin' });
+    if (isSuperAdmin(user)) return res.status(403).json({ success: false, message: 'Cannot delete superadmin' });
     await User.findByIdAndDelete(req.params.id);
     emitDataChange(req, { roles: ['superadmin'], resource: 'users', action: 'deleted', collegeId: user.collegeId ? String(user.collegeId) : null });
     logAudit(req, 'delete', 'user', { resourceId: user._id, description: `Deleted user: ${user.name} (${user.email})`, metadata: { email: user.email, role: user.role } });
@@ -489,8 +501,9 @@ const getCollectionData = asyncHandler(async (req, res) => {
       query.collegeId = new mongoose.Types.ObjectId(collegeId);
     }
 
+    const safeSortBy = ALLOWED_COLLECTION_SORT_FIELDS.has(String(sortBy)) ? String(sortBy) : '_id';
     const total = await col.countDocuments(query);
-    const sortObj = { [sortBy]: sortOrder === 'asc' ? 1 : -1 };
+    const sortObj = { [safeSortBy]: sortOrder === 'asc' ? 1 : -1 };
     const rawDocs = await col.find(query)
       .sort(sortObj)
       .skip((page - 1) * parseInt(limit))
@@ -501,12 +514,16 @@ const getCollectionData = asyncHandler(async (req, res) => {
     res.json({ success: true, collection, docs, total, page: parseInt(page), pages: Math.ceil(total / parseInt(limit)) });
   });
 
+const ALLOWED_COLLECTION_SORT_FIELDS = new Set(['_id', 'createdAt', 'updatedAt', 'name', 'email', 'status', 'collegeId', 'role', 'dueDate']);
+
 const deleteCollectionDocument = asyncHandler(async (req, res) => {
     const { collection, docId } = req.params;
     if (!DELETABLE_COLLECTIONS.has(collection)) {
       return res.status(403).json({ success: false, message: 'Cannot delete from this collection via this endpoint' });
     }
-
+    if (!mongoose.Types.ObjectId.isValid(docId)) {
+      return res.status(400).json({ success: false, message: 'Invalid document ID' });
+    }
     const db = mongoose.connection.db;
     const result = await db.collection(collection).deleteOne({ _id: new mongoose.Types.ObjectId(docId) });
     if (result.deletedCount === 0) return res.status(404).json({ success: false, message: 'Document not found' });
@@ -760,7 +777,7 @@ const bulkToggleUsers = asyncHandler(async (req, res) => {
     }
     const nextState = Boolean(isActive);
 
-    const result = await User.updateMany({ _id: { $in: objectIds }, role: { $ne: 'superadmin' } }, { isActive: nextState });
+    const result = await User.updateMany({ _id: { $in: objectIds }, role: { $nin: ['superadmin', 'super_admin'] } }, { isActive: nextState });
     logAudit(req, 'bulk_action', 'user', { description: `Bulk ${nextState ? 'activated' : 'deactivated'} ${result.modifiedCount} users`, metadata: { count: result.modifiedCount, isActive: nextState } });
     res.json({ success: true, message: `${result.modifiedCount} users ${nextState ? 'activated' : 'deactivated'}` });
   });
@@ -812,11 +829,14 @@ const getCollectionStatsByCollege = asyncHandler(async (req, res) => {
     const db = mongoose.connection.db;
     const oid = new mongoose.Types.ObjectId(collegeId);
     const collectionsWithCollegeId = [
-      'users', 'fees', 'feestructures', 'attendances', 'courses', 'subjects',
-      'exams', 'results', 'timetables', 'notices', 'events', 'assignments',
-      'submissions', 'leaves', 'broadcasts', 'studentprofiles', 'skillassessments',
-      'placementjobs', 'placementapplications', 'placementdrives', 'grievances',
-      'feedbacks', 'mentorships', 'liveclasssessions',
+      'users', 'fees', 'feestructures', 'feepayments', 'payments', 'paymentreceipts',
+      'attendances', 'attendancesessions', 'attendancerecords',
+      'courses', 'programs', 'branches', 'sections', 'academicsessions', 'facultyassignments',
+      'studentenrollments', 'subjects', 'exams', 'generatedexams', 'results', 'timetables',
+      'notices', 'announcements', 'schedules', 'events', 'assignments', 'submissions',
+      'leaves', 'hostels', 'rooms', 'transports', 'gatepasses', 'canteenitems', 'canteenorders',
+      'studentprofiles', 'skillassessments', 'placementjobs', 'placementapplications',
+      'placementdrives', 'grievances', 'feedbacks', 'mentorships', 'liveclasssessions',
     ];
     const stats = await Promise.all(
       collectionsWithCollegeId.map(async (name) => {
@@ -1046,7 +1066,10 @@ const getEnhancedAuditLogs = asyncHandler(async (req, res) => {
 // ─────────────────────────────────────────────
 
 const exportUserData = asyncHandler(async (req, res) => {
-    const { userId } = req.params;
+    const userId = req.params.id || req.params.userId;
+    if (!mongoose.Types.ObjectId.isValid(userId)) {
+      return res.status(400).json({ success: false, message: 'Invalid user ID' });
+    }
     const user = await User.findById(userId).select('-password');
     if (!user) return res.status(404).json({ success: false, message: 'User not found' });
 
@@ -1070,10 +1093,13 @@ const exportUserData = asyncHandler(async (req, res) => {
   });
 
 const deleteUserData = asyncHandler(async (req, res) => {
-    const { userId } = req.params;
+    const userId = req.params.id || req.params.userId;
+    if (!mongoose.Types.ObjectId.isValid(userId)) {
+      return res.status(400).json({ success: false, message: 'Invalid user ID' });
+    }
     const user = await User.findById(userId);
     if (!user) return res.status(404).json({ success: false, message: 'User not found' });
-    if (user.role === 'superadmin') return res.status(403).json({ success: false, message: 'Cannot delete superadmin' });
+    if (isSuperAdmin(user)) return res.status(403).json({ success: false, message: 'Cannot delete superadmin' });
 
     const oid = new mongoose.Types.ObjectId(userId);
     const deletions = {};

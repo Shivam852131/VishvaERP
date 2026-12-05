@@ -1,35 +1,23 @@
 const User = require('../models/User');
+const { canonicalRole, isSuperAdmin, isAdminUser, isStaffUser } = require('../middleware/rbac');
 
-/**
- * Centralised student-visibility rules.
- *
- * Historically every controller implemented its own `if (role === 'student')`
- * narrowing, and the `parent` branch was repeatedly forgotten - which allowed
- * parents (and students) to read other students' records. All student-scoped
- * endpoints now resolve their target through this module so the rules are
- * applied consistently.
- */
-
-const STAFF_ROLES = new Set(['faculty', 'collegeAdmin', 'superadmin']);
-const ADMIN_ROLES = new Set(['collegeAdmin', 'superadmin']);
+const STAFF_ROLES = new Set(['faculty', 'college_admin', 'super_admin']);
+const ADMIN_ROLES = new Set(['college_admin', 'super_admin']);
 
 /**
  * Sentinel used as an "empty" id list.
- *
- * `null` must not be used for this: mongo casts it to a real `null` and would
- * happily match documents whose reference field is empty.
  */
 const NO_MATCH = '000000000000000000000000';
 
-const isStaff = (req) => STAFF_ROLES.has(req.user?.role);
-const isAdmin = (req) => ADMIN_ROLES.has(req.user?.role);
+const isStaff = (req) => isStaffUser(req?.user);
+const isAdmin = (req) => isAdminUser(req?.user);
 
 /**
  * The student ids a parent is allowed to see (their linked children).
  * @returns {Promise<string[]>}
  */
 const getChildStudentIds = async (req) => {
-  if (req.user?.role !== 'parent') return [];
+  if (canonicalRole(req?.user?.role) !== 'parent') return [];
 
   let children = (req.user.children || []).map((child) => String(child?._id || child)).filter(Boolean);
   if (!children.length) {
@@ -53,12 +41,10 @@ const getChildStudentIds = async (req) => {
  *
  * - students  -> always themselves
  * - parents   -> one of their linked children (403 otherwise)
- * - staff     -> any student of the caller's college (superadmin: any tenant)
- *
- * @returns {Promise<string|null>}
+ * - staff     -> any student of the caller's college (super_admin: any tenant)
  */
 const resolveAuthorizedStudentId = async (req, rawId) => {
-  const role = req.user?.role;
+  const role = canonicalRole(req?.user?.role);
 
   if (role === 'student') {
     return String(req.user._id);
@@ -82,10 +68,9 @@ const resolveAuthorizedStudentId = async (req, rawId) => {
   const requested = rawId || req.query?.studentId || req.body?.studentId;
   if (!requested) return null;
 
-  // A staff member may only reach a student inside their own college.
-  const scope = req.user.role === 'superadmin'
+  const scope = isSuperAdmin(req.user)
     ? { _id: requested }
-    : { _id: requested, collegeId: req.user.collegeId };
+    : { _id: requested, collegeId: req.collegeId || req.user.collegeId };
 
   const student = await User.findOne(scope).select('_id').lean();
   if (!student) {
@@ -99,14 +84,13 @@ const resolveAuthorizedStudentId = async (req, rawId) => {
 
 /**
  * Filter a caller-supplied list of student ids down to the ones the caller is
- * allowed to act upon. Staff keep everything (within the college); students
- * keep only themselves; parents keep only their children.
+ * allowed to act upon.
  */
 const filterAuthorizedStudentIds = async (req, rawIds) => {
   const ids = (rawIds || []).map(String).filter(Boolean);
   if (!ids.length) return [];
 
-  const role = req.user?.role;
+  const role = canonicalRole(req?.user?.role);
 
   if (role === 'student') {
     return ids.includes(String(req.user._id)) ? [String(req.user._id)] : [];
@@ -117,32 +101,33 @@ const filterAuthorizedStudentIds = async (req, rawIds) => {
     return ids.filter((id) => children.includes(id));
   }
 
+  if (!isSuperAdmin(req?.user)) {
+    const collegeId = req?.collegeId || req?.user?.collegeId;
+    if (!collegeId) return [];
+    const allowed = await User.find({
+      _id: { $in: ids },
+      collegeId,
+    }).select('_id').lean();
+    const allowedSet = new Set(allowed.map((u) => String(u._id)));
+    return ids.filter((id) => allowedSet.has(id));
+  }
+
   return ids;
 };
 
 /**
- * Guard used by list endpoints: returns the mongo filter that limits results
- * to what the caller may see.
- *
- * @returns {object} mongo filter fragment
+ * Verify a parent may act for a specific studentId, or a student for themselves.
  */
-const studentScopeFilter = async (req) => {
-  const role = req.user?.role;
-
+const canAccessStudentRecord = async (req, studentId) => {
+  const role = canonicalRole(req?.user?.role);
   if (role === 'student') {
-    return { studentId: req.user._id };
+    return String(studentId) === String(req.user._id);
   }
-
   if (role === 'parent') {
     const children = await getChildStudentIds(req);
-    return { studentId: { $in: children.length ? children : [NO_MATCH] } };
+    return children.includes(String(studentId));
   }
-
-  if (role === 'superadmin') {
-    return {};
-  }
-
-  return {};
+  return isStaff(req);
 };
 
 module.exports = {
@@ -154,5 +139,5 @@ module.exports = {
   getChildStudentIds,
   resolveAuthorizedStudentId,
   filterAuthorizedStudentIds,
-  studentScopeFilter,
+  canAccessStudentRecord,
 };

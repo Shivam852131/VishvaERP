@@ -87,8 +87,6 @@
             <option value="student">Student</option>
             <option value="parent">Parent</option>
             <option value="faculty">Faculty</option>
-            <option value="collegeAdmin">College Admin</option>
-            <option value="superadmin">Super Admin</option>
           </select>
         </div>
         <button class="btn-login" onclick="sendVerification()" id="sendBtn" style="width:100%;padding:14px;background:linear-gradient(135deg,#4F46E5,#7C3AED);color:white;border:none;border-radius:12px;font-size:15px;font-weight:700;cursor:pointer;font-family:inherit;display:flex;align-items:center;justify-content:center;gap:8px">
@@ -183,8 +181,11 @@
       return fallback;
     }
 
-    const API_URL = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1'
-      ? '/api' : 'https://vishvaerp.onrender.com/api';
+    const BACKEND_ORIGIN = window.__VISHVA_BACKEND_ORIGIN__
+      || document.querySelector('meta[name="vishva-backend-origin"]')?.getAttribute('content')
+      || ((window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') ? '' : 'https://vishvaerp.onrender.com');
+    window.BACKEND_ORIGIN = String(BACKEND_ORIGIN || '').replace(/\/$/, '');
+    const API_URL = `${window.BACKEND_ORIGIN}/api`;
 
     let selectedChannel = null;
     let verifyTo = '';
@@ -240,7 +241,7 @@
       try {
         const res = await fetch(API_URL + '/verification/send', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', 'X-Client-Dialect': 'website' },
           body: JSON.stringify(body)
         });
         const data = await res.json();

@@ -3,6 +3,7 @@ const asyncHandler = require('../middleware/asyncHandler');
 const Feedback = require('../models/Feedback');
 const { logAudit } = require('../services/auditService');
 const { getChildStudentIds, NO_MATCH } = require('../utils/accessControl');
+const { canonicalRole } = require('../middleware/rbac');
 
 const submitFeedback = asyncHandler(async (req, res) => {
   const { type, targetId, targetModel, ratings, comment, suggestions, isAnonymous, semester, academicYear } = req.body;
@@ -35,11 +36,14 @@ const getFeedback = asyncHandler(async (req, res) => {
   // submissions made for their linked children - without this branch a parent
   // could read every feedback record in the college (including comments about
   // individual faculty members).
-  if (req.user.role === 'student') {
+  const role = canonicalRole(req.user.role);
+  if (role === 'student') {
     query.userId = req.user._id;
-  } else if (req.user.role === 'parent') {
+  } else if (role === 'parent') {
     const children = await getChildStudentIds(req);
     query.userId = { $in: children.length ? children : [NO_MATCH] };
+  } else if (!['faculty', 'college_admin', 'super_admin'].includes(role)) {
+    query.userId = req.user._id;
   }
   const skip = (Number(page) - 1) * Number(limit);
   const [feedbacks, total] = await Promise.all([

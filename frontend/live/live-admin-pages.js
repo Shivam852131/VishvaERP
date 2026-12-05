@@ -181,40 +181,45 @@
   async function ensureRealtime() {
     if (socketPromise) return socketPromise;
     socketPromise = (async () => {
-      const user = getUser();
-      if (!user) return null;
-      const realtimeOrigin = window.location.hostname.endsWith('vercel.app')
-        ? 'https://vishvaerp.onrender.com'
-        : window.location.origin;
-      if (!window.io) {
-        await loadScript(`${realtimeOrigin}/socket.io/socket.io.js`);
+      try {
+        const user = getUser();
+        if (!user) return null;
+        const realtimeOrigin = (window.BACKEND_ORIGIN && window.BACKEND_ORIGIN.length)
+          ? window.BACKEND_ORIGIN
+          : (window.location.hostname.endsWith('vercel.app') ? 'https://vishvaerp.onrender.com' : window.location.origin);
+        if (!window.io) {
+          await loadScript(`${realtimeOrigin}/socket.io/socket.io.js`);
+        }
+        const token = api.getToken();
+        const socket = window.io(realtimeOrigin, {
+          auth: { token },
+          query: { token },
+          transports: ['websocket', 'polling'],
+        });
+        socket.on('connect', () => {
+          const userId = getUserId(user);
+          socket.emit('join_room', `role:${user.role}`);
+          if (userId) socket.emit('join_room', `user:${userId}`);
+          if (user.collegeId) socket.emit('join_room', `college:${user.collegeId}`);
+        });
+        socket.on('erp:data-change', scheduleRefresh);
+        socket.on('platform_notice', scheduleRefresh);
+        socket.on('notification', () => {
+          if (window.erpNotifications?.fetch) {
+            window.erpNotifications.fetch(true);
+          }
+        });
+        socket.on('erp:notification', () => {
+          if (window.erpNotifications?.fetch) {
+            window.erpNotifications.fetch(true);
+          }
+        });
+        socket.on('erp:message', scheduleRefresh);
+        return socket;
+      } catch (err) {
+        console.warn('[Realtime] Unavailable, continuing in degraded mode:', err?.message || err);
+        return null;
       }
-      const token = api.getToken();
-      const socket = window.io(realtimeOrigin, {
-        auth: { token },
-        query: { token },
-        transports: ['websocket', 'polling'],
-      });
-      socket.on('connect', () => {
-        const userId = getUserId(user);
-        socket.emit('join_room', `role:${user.role}`);
-        if (userId) socket.emit('join_room', `user:${userId}`);
-        if (user.collegeId) socket.emit('join_room', `college:${user.collegeId}`);
-      });
-      socket.on('erp:data-change', scheduleRefresh);
-      socket.on('platform_notice', scheduleRefresh);
-      socket.on('notification', () => {
-        if (window.erpNotifications?.fetch) {
-          window.erpNotifications.fetch(true);
-        }
-      });
-      socket.on('erp:notification', () => {
-        if (window.erpNotifications?.fetch) {
-          window.erpNotifications.fetch(true);
-        }
-      });
-      socket.on('erp:message', scheduleRefresh);
-      return socket;
     })();
     return socketPromise;
   }
@@ -4706,8 +4711,7 @@
 
     if (searchInput) searchInput.oninput = debounce(() => { if (currentView === 'fees') renderFees(); else if (currentView === 'installments') renderInstallments(); else renderOverdue(); }, 250);
     if (exportBtn) exportBtn.onclick = function exportFees() {
-      const token = localStorage.getItem('token') || localStorage.getItem('erp_token') || '';
-      window.open(`/api/fees/export${token ? `?token=${encodeURIComponent(token)}` : ''}`, '_blank');
+      window.api.openProtectedDownload('/api/fees/export').catch((err) => window.showToast?.(err.message || 'Export failed', 'error'));
     };
     if (reminderBtn) reminderBtn.onclick = function remindPending() {
       const count = fees.filter((item) => item.status !== 'paid').length;

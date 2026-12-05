@@ -1,11 +1,22 @@
+const mongoose = require('mongoose');
 const asyncHandler = require('../middleware/asyncHandler');
 const { Notification } = require('../models/Communication');
+const User = require('../models/User');
 const { paginate } = require('../utils/paginate');
 const { emitNotification } = require('../utils/realtime');
+const { isSuperAdmin } = require('../middleware/rbac');
 
 const getNotifications = asyncHandler(async (req, res) => {
   const { page = 1, limit = 20, unreadOnly } = req.query;
   const query = { userId: req.user._id };
+  if (!isSuperAdmin(req.user) && (req.collegeId || req.user.collegeId)) {
+    query.$or = [
+      { collegeId: req.collegeId || req.user.collegeId },
+      { collegeId: String(req.collegeId || req.user.collegeId) },
+      { collegeId: null },
+      { collegeId: { $exists: false } },
+    ];
+  }
   if (unreadOnly === 'true') query.isRead = false;
 
   const result = await paginate(Notification, query, {
@@ -15,6 +26,17 @@ const getNotifications = asyncHandler(async (req, res) => {
   });
 
   const unreadCount = await Notification.countDocuments({ userId: req.user._id, isRead: false });
+
+  if (req.clientDialect === 'android') {
+    const items = result.data.map((n) => ({
+      ...n,
+      id: String(n._id),
+      read_at: n.readAt || null,
+      read: Boolean(n.isRead || n.readAt),
+    }));
+    res.setHeader('X-Total-Count', String(result.pagination.total));
+    return res.json(items);
+  }
 
   res.json({
     success: true,
@@ -31,11 +53,28 @@ const createNotification = asyncHandler(async (req, res) => {
     return res.status(400).json({ success: false, message: 'Title and body are required' });
   }
 
-  const targetUserId = userId || req.user._id;
+  // SEC-01 fix: never blindly target an arbitrary client-supplied userId across tenants.
+  let targetUserId = req.user._id;
+  let targetCollegeId = req.collegeId || req.user.collegeId || null;
+
+  if (userId) {
+    if (!mongoose.Types.ObjectId.isValid(String(userId))) {
+      return res.status(400).json({ success: false, message: 'Invalid target userId' });
+    }
+    const targetFilter = isSuperAdmin(req.user)
+      ? { _id: userId }
+      : { _id: userId, collegeId: targetCollegeId };
+    const targetUser = await User.findOne(targetFilter).select('_id collegeId').lean();
+    if (!targetUser) {
+      return res.status(403).json({ success: false, message: 'Access denied: target user not in your college' });
+    }
+    targetUserId = targetUser._id;
+    targetCollegeId = targetUser.collegeId || targetCollegeId;
+  }
 
   const notification = await Notification.create({
     userId: targetUserId,
-    collegeId: req.user.collegeId,
+    collegeId: targetCollegeId,
     title: String(title).trim(),
     body: String(body).trim(),
     type: type || 'info',
@@ -57,6 +96,10 @@ const markAsRead = asyncHandler(async (req, res) => {
     { new: true }
   );
   if (!notification) return res.status(404).json({ success: false, message: 'Notification not found' });
+  if (req.clientDialect === 'android') {
+    const obj = notification.toObject();
+    return res.json({ ...obj, id: String(obj._id), read_at: obj.readAt, read: true });
+  }
   const unreadCount = await Notification.countDocuments({ userId: req.user._id, isRead: false });
   res.json({ success: true, notification, unreadCount });
 });
@@ -66,6 +109,9 @@ const markAllAsRead = asyncHandler(async (req, res) => {
     { userId: req.user._id, isRead: false },
     { isRead: true, readAt: new Date() }
   );
+  if (req.clientDialect === 'android') {
+    return res.json({ ok: true });
+  }
   res.json({ success: true, message: 'All notifications marked as read', unreadCount: 0 });
 });
 

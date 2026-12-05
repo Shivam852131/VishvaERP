@@ -2,8 +2,9 @@ const express = require('express');
 const { protect } = require('../middleware/auth');
 const { sameCollege } = require('../middleware/rbac');
 const { requireSubscription } = require('../middleware/subscription');
+const { authorize } = require('../middleware/rbac');
 const { uploadAny, handleMulterError } = require('../middleware/upload');
-const { getNotes, createNote, deleteNote, incrementDownload, toggleVote, toggleBookmark, rateNote, addComment, updateComment, deleteComment, voteComment } = require('../controllers/notesController');
+const { getNotes, createNote, updateNote, deleteNote, incrementDownload, toggleVote, toggleBookmark, rateNote, addComment, updateComment, deleteComment, voteComment } = require('../controllers/notesController');
 
 const router = express.Router();
 
@@ -16,6 +17,7 @@ router.route('/')
   .post(uploadAny.array('files', 10), handleMulterError, createNote);
 
 router.route('/:id')
+  .put(authorize('faculty', 'collegeAdmin', 'superadmin'), updateNote)
   .delete(deleteNote);
 
 router.post('/:id/download', incrementDownload);

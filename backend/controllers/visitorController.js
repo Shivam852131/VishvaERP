@@ -74,15 +74,20 @@ function generateGatePass() {
 // @access  Protected
 const createVisitor = asyncHandler(async (req, res) => {
   const {
-    visitorName,
-    visitorPhone,
+    visitorName: rawVisitorName,
+    name: androidName,
+    visitorPhone: rawVisitorPhone,
+    phone: androidPhone,
     visitorEmail,
-    purpose,
-    category,
-    hostUserId,
+    purpose: rawPurpose,
+    category: rawCategory,
+    type: androidType,
+    hostUserId: rawHostUserId,
+    who: androidWho,
     department,
     meetingRoom,
     expectedDuration,
+    expectedTime,
     vehicleNumber,
     vehicleType,
     itemsCarried,
@@ -92,12 +97,14 @@ const createVisitor = asyncHandler(async (req, res) => {
     securityNotes,
   } = req.body;
 
-  if (!visitorName || !visitorName.trim()) {
-    return res.status(400).json({ success: false, message: 'Visitor name is required' });
-  }
+  const visitorName = rawVisitorName || androidName;
+  const visitorPhone = rawVisitorPhone || androidPhone;
+  const purpose = rawPurpose || 'Visit';
+  const category = rawCategory || androidType || 'other';
+  const hostUserId = rawHostUserId || androidWho;
 
-  if (!purpose || !purpose.trim()) {
-    return res.status(400).json({ success: false, message: 'Purpose of visit is required' });
+  if (!visitorName || !String(visitorName).trim()) {
+    return res.status(400).json({ success: false, message: 'Visitor name is required' });
   }
 
   const resolvedHost = await resolveHost(req.user.collegeId, hostUserId, req.user);
@@ -294,7 +301,11 @@ const getVisitors = asyncHandler(async (req, res) => {
     hostUserId,
   } = req.query;
 
+  const { isStaffUser } = require('../middleware/rbac');
   const query = { collegeId: req.user.collegeId };
+  if (!isStaffUser(req.user)) {
+    query.hostUserId = req.user._id;
+  }
 
   if (status && status !== 'all') {
     query.status = status;
@@ -304,7 +315,7 @@ const getVisitors = asyncHandler(async (req, res) => {
     query.category = category;
   }
 
-  if (hostUserId) {
+  if (hostUserId && isStaffUser(req.user)) {
     query.hostUserId = hostUserId;
   }
 
@@ -343,6 +354,21 @@ const getVisitors = asyncHandler(async (req, res) => {
       .limit(numLimit),
   ]);
 
+  if (req.clientDialect === 'android') {
+    res.setHeader('X-Total-Count', String(total));
+    return res.json(visitors.map((v) => ({
+      id: String(v._id),
+      name: v.visitorName,
+      purpose: v.purpose,
+      who: v.hostName || '',
+      phone: v.visitorPhone || '',
+      type: v.category || 'other',
+      status: v.status,
+      expectedTime: v.expectedDuration || '',
+      created_at: v.createdAt,
+    })));
+  }
+
   res.json({
     success: true,
     visitors,
@@ -374,7 +400,11 @@ const getVisitorById = asyncHandler(async (req, res) => {
 const getGatePass = asyncHandler(async (req, res) => {
   const passIdentifier = req.params.gatePass || req.params.id;
 
+  const { isStaffUser } = require('../middleware/rbac');
   const query = { collegeId: req.user.collegeId };
+  if (!isStaffUser(req.user)) {
+    query.hostUserId = req.user._id;
+  }
   if (/^[a-f\d]{24}$/i.test(passIdentifier)) {
     query.$or = [{ _id: passIdentifier }, { gatePass: passIdentifier }];
   } else {

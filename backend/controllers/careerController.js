@@ -8,6 +8,7 @@ const { emitDataChange } = require('../utils/realtime');
 const { logAudit } = require('../services/auditService');
 const { askAI } = require('../services/aiService');
 const { getChildStudentIds } = require('../utils/accessControl');
+const { isSuperAdmin, isStaffUser } = require('../middleware/rbac');
 
 /**
  * Decide whether the caller may read a given student's career profile.
@@ -163,7 +164,7 @@ const endorseSkill = asyncHandler(async (req, res) => {
   // Only trusted roles (faculty / administrators) can verify a skill.
   // Previously two arbitrary endorsements were enough, which allowed a
   // student to self-verify their own profile using a second account.
-  if (req.user.role === 'faculty' || req.user.role === 'collegeAdmin' || req.user.role === 'superadmin') {
+  if (isStaffUser(req.user)) {
     skill.verified = true;
   }
   await profile.save();
@@ -188,7 +189,7 @@ const getCareerInsights = asyncHandler(async (req, res) => {
 
   const user = await User.findOne({
     _id: sid,
-    ...(req.user.role === 'superadmin' ? {} : { collegeId: req.user.collegeId }),
+    ...(isSuperAdmin(req.user) ? {} : { collegeId: req.user.collegeId }),
   }).select('department semester');
   const studentSkills = (profile.skills || []).map(s => s.name.toLowerCase());
 

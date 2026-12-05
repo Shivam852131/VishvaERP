@@ -11,12 +11,14 @@ const commentSchema = new mongoose.Schema({
 
 const noteSchema = new mongoose.Schema({
   collegeId: { type: mongoose.Schema.Types.ObjectId, ref: 'College', required: true },
-  uploadedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+  uploadedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+  createdById: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
   title: { type: String, required: true, trim: true },
   description: { type: String, trim: true },
-  subjectId: { type: mongoose.Schema.Types.ObjectId, ref: 'Subject', required: true },
+  content: { type: String },
+  subjectId: { type: mongoose.Schema.Types.ObjectId, ref: 'Subject' },
   courseId: { type: mongoose.Schema.Types.ObjectId, ref: 'Course', required: true },
-  semester: { type: Number, required: true },
+  semester: { type: Number },
   department: { type: String },
   attachments: [{ type: String }],
   downloads: { type: Number, default: 0 },

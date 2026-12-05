@@ -3,7 +3,10 @@ const User = require('../models/User');
 const College = require('../models/College');
 const OTP = require('../models/OTP');
 const Subscription = require('../models/Subscription');
-const { generateToken, generateRefreshToken, verifyRefreshToken, generateResetToken, hashResetToken } = require('../config/jwt');
+const { generateToken, generateRefreshToken, verifyRefreshToken, generateResetToken, hashResetToken, generateDownloadTicket, normalizeTicketPath } = require('../config/jwt');
+const { canonicalRole, toWebsiteRole, isCollegeAdmin, isSuperAdmin } = require('../middleware/rbac');
+const { serializeUserForDialect } = require('../middleware/dialect');
+const { buildTrialWindow, ensureCollegeTrialSubscription, hasActiveCollegeAccess } = require('../services/subscriptionService');
 const { validationResult } = require('express-validator');
 const { sendPasswordResetEmail, sendWelcomeEmail, sendOTP: sendOTPEmail, sendVerificationOTP: sendVerificationOTPEmail } = require('../services/emailService');
 const { sendWhatsApp } = require('../services/whatsappService');
@@ -31,12 +34,11 @@ if (!process.env.GOOGLE_CLIENT_ID && !process.env.GOOGLE_CLIENT_IDS) {
 // Roles that may be provisioned through Google sign-in (superadmin is excluded
 // on purpose). `faculty` is excluded as well: staff accounts must be created
 // by a college administrator, exactly like with `POST /api/auth/register`.
-const GOOGLE_PROVISION_ROLES = new Set(['student', 'parent', 'collegeAdmin']);
+const GOOGLE_PROVISION_ROLES = new Set(['student', 'parent', 'collegeAdmin', 'college_admin']);
 
 const failedLoginAttempts = new Map();
 const MAX_LOGIN_ATTEMPTS = 5;
 const LOCK_TIME = 15 * 60 * 1000; // 15 minutes
-const DEFAULT_TRIAL_DAYS = 30;
 
 /**
  * Password policy - applied consistently to registration, password change
@@ -48,57 +50,6 @@ const PASSWORD_POLICY_MESSAGE = 'Password must be at least 8 characters and cont
 
 const isStrongPassword = (password) => typeof password === 'string' && PASSWORD_REGEX.test(password);
 
-function buildTrialWindow(days = DEFAULT_TRIAL_DAYS) {
-  const startDate = new Date();
-  const endDate = new Date(startDate);
-  endDate.setDate(endDate.getDate() + days);
-  return { startDate, endDate };
-}
-
-async function ensureCollegeTrialSubscription(collegeId, plan = 'basic') {
-  if (!collegeId) return null;
-
-  const activeSubscription = await Subscription.findOne({
-    collegeId,
-    status: 'active',
-    endDate: { $gt: new Date() },
-  });
-  if (activeSubscription) {
-    return activeSubscription;
-  }
-
-  const { startDate, endDate } = buildTrialWindow();
-  const subscription = await Subscription.create({
-    collegeId,
-    plan,
-    amount: 0,
-    currency: 'INR',
-    status: 'active',
-    startDate,
-    endDate,
-    billingCycle: 'monthly',
-  });
-
-  await College.findByIdAndUpdate(collegeId, { plan, planExpiry: endDate }, { runValidators: false });
-  return subscription;
-}
-
-async function hasActiveCollegeAccess(collegeId) {
-  if (!collegeId) return false;
-
-  const activeSubscription = await Subscription.findOne({
-    collegeId,
-    status: 'active',
-    endDate: { $gt: new Date() },
-  }).select('_id');
-  if (activeSubscription) {
-    return true;
-  }
-
-  const college = await College.findById(collegeId).select('planExpiry');
-  return Boolean(college?.planExpiry && college.planExpiry > new Date());
-}
-
 // @desc    Register user
 // @route   POST /api/auth/register
 // @access  Public
@@ -109,18 +60,14 @@ const register = asyncHandler(async (req, res) => {
   }
 
   const { name, email, password, role, collegeId, phone, collegeName } = req.body;
+  const requestedCanonical = canonicalRole(role);
 
   // Strictly block any unauthenticated creation of superadmin or unapproved faculty accounts
-  if (role === 'superadmin' || role === 'faculty') {
+  if (role === 'superadmin' || role === 'faculty' || requestedCanonical === 'super_admin' || requestedCanonical === 'faculty') {
     return res.status(403).json({ success: false, message: 'Registration for this role is not permitted via public registration' });
   }
 
-  const effectiveRole = role === 'collegeAdmin' ? 'collegeAdmin' : 'student';
-
-  const passwordRegex = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[@$!%*?&])[A-Za-z\d@$!%*?&]{6,}$/;
-  if (!passwordRegex.test(password)) {
-    return res.status(400).json({ success: false, message: 'Password must contain at least one uppercase letter, one lowercase letter, one number, and one special character (@$!%*?&)' });
-  }
+  const effectiveRole = requestedCanonical === 'college_admin' ? 'collegeAdmin' : 'student';
 
   // Enforce the stronger policy for new accounts.
   if (!isStrongPassword(password)) {
@@ -128,7 +75,8 @@ const register = asyncHandler(async (req, res) => {
   }
 
   // Check if user already exists
-  const existingUser = await User.findOne({ email });
+  const normalizedEmail = String(email || '').trim().toLowerCase();
+  const existingUser = await User.findOne({ email: normalizedEmail });
   if (existingUser) {
     return res.status(400).json({ success: false, message: 'Email already registered' });
   }
@@ -136,7 +84,7 @@ const register = asyncHandler(async (req, res) => {
   let assignedCollegeId = collegeId;
 
   // Validate college for student
-  if (effectiveRole !== 'superadmin' && assignedCollegeId) {
+  if (!isSuperAdmin({ role: effectiveRole }) && assignedCollegeId) {
     const college = await College.findById(assignedCollegeId);
     if (!college || !college.isActive) {
       return res.status(400).json({ success: false, message: 'Invalid or inactive college' });
@@ -144,13 +92,13 @@ const register = asyncHandler(async (req, res) => {
   }
 
   // Auto-create a college if a collegeAdmin registers externally without an ID
-  if (effectiveRole === 'collegeAdmin' && !assignedCollegeId) {
+  if (isCollegeAdmin({ role: effectiveRole }) && !assignedCollegeId) {
     const { endDate } = buildTrialWindow();
     const newCollege = await College.create({
       name: collegeName || `${name}'s College`,
       code: `COL-${Math.floor(1000 + Math.random() * 9000)}`,
       address: 'To be updated',
-      email,
+      email: normalizedEmail,
       phone,
       plan: 'basic',
       planExpiry: endDate,
@@ -159,34 +107,28 @@ const register = asyncHandler(async (req, res) => {
     assignedCollegeId = newCollege._id;
   }
 
-  const user = await User.create({ name, email, password, role: effectiveRole, collegeId: assignedCollegeId || null, phone, tokenVersion: 0 });
+  const user = await User.create({ name, email: normalizedEmail, password, role: effectiveRole, collegeId: assignedCollegeId || null, phone, tokenVersion: 0 });
 
-  if (effectiveRole === 'collegeAdmin' && assignedCollegeId) {
-    await College.findByIdAndUpdate(assignedCollegeId, { adminId: user._id, email, phone }, { runValidators: false });
+  if (isCollegeAdmin(user) && assignedCollegeId) {
+    await College.findByIdAndUpdate(assignedCollegeId, { adminId: user._id, email: normalizedEmail, phone }, { runValidators: false });
     await ensureCollegeTrialSubscription(assignedCollegeId, 'basic');
   }
 
-  const token = generateToken({ id: user._id, role: user.role, collegeId: user.collegeId, tokenVersion: user.tokenVersion || 0 });
-  const refreshToken = generateRefreshToken({ id: user._id, role: user.role, collegeId: user.collegeId, tokenVersion: user.tokenVersion || 0 });
+  const token = generateToken({ id: user._id, sub: user._id, role: user.role, collegeId: user.collegeId, tokenVersion: user.tokenVersion || 0 });
+  const refreshToken = generateRefreshToken({ id: user._id, sub: user._id, role: user.role, collegeId: user.collegeId, tokenVersion: user.tokenVersion || 0 });
 
   // Send welcome email in background (don't block registration)
-  sendWelcomeEmail(email, name, 'Set via registration', role).catch(() => {});
+  sendWelcomeEmail(normalizedEmail, name, 'Set via registration', effectiveRole).catch(() => {});
 
-  const subscriptionActive = role === 'collegeAdmin' ? await hasActiveCollegeAccess(assignedCollegeId) : null;
+  const subscriptionActive = isCollegeAdmin(user) ? await hasActiveCollegeAccess(assignedCollegeId) : null;
+  const dialect = req.clientDialect || 'website';
 
   res.status(201).json({
     success: true,
     message: 'Registration successful',
     token,
     refreshToken,
-    user: {
-      id: user._id,
-      name: user.name,
-      email: user.email,
-      role: user.role,
-      collegeId: user.collegeId,
-      avatar: user.avatar,
-    },
+    user: serializeUserForDialect(user, dialect),
     subscriptionActive,
   });
 });
@@ -245,12 +187,12 @@ const login = asyncHandler(async (req, res) => {
 
   logAudit(req, 'login', 'user', { resourceId: user._id, description: `User login: ${user.email}`, metadata: { role: user.role, collegeId: user.collegeId } });
 
-  const token = generateToken({ id: user._id, role: user.role, collegeId: user.collegeId, tokenVersion: user.tokenVersion || 0 });
-  const refreshToken = generateRefreshToken({ id: user._id, role: user.role, collegeId: user.collegeId, tokenVersion: user.tokenVersion || 0 });
+  const token = generateToken({ id: user._id, sub: user._id, role: user.role, collegeId: user.collegeId, tokenVersion: user.tokenVersion || 0 });
+  const refreshToken = generateRefreshToken({ id: user._id, sub: user._id, role: user.role, collegeId: user.collegeId, tokenVersion: user.tokenVersion || 0 });
 
   // For college admins, check subscription status
   let subscriptionActive = null;
-  if (user.role === 'collegeAdmin' && user.collegeId) {
+  if (isCollegeAdmin(user) && user.collegeId) {
     subscriptionActive = await hasActiveCollegeAccess(user.collegeId);
   }
 
@@ -262,19 +204,15 @@ const login = asyncHandler(async (req, res) => {
     if (linked.length > 0) children = linked;
   }
 
+  const dialect = req.clientDialect || 'website';
+  const baseUser = serializeUserForDialect(user, dialect);
   res.json({
     success: true,
     message: 'Login successful',
     token,
     refreshToken,
     user: {
-      id: user._id,
-      name: user.name,
-      email: user.email,
-      role: user.role,
-      collegeId: user.collegeId,
-      avatar: user.avatar,
-      lastLogin: user.lastLogin,
+      ...baseUser,
       ...(user.role === 'parent' ? { children } : {}),
     },
     subscriptionActive,
@@ -285,15 +223,15 @@ const login = asyncHandler(async (req, res) => {
 // @route   POST /api/auth/refresh-token
 // @access  Public (with refresh token)
 const refreshToken = asyncHandler(async (req, res) => {
-  const { refreshToken: token } = req.body;
+  const token = req.body?.refreshToken || req.body?.refresh_token;
   if (!token) {
     return res.status(400).json({ success: false, message: 'Refresh token is required' });
   }
 
   try {
     const decoded = verifyRefreshToken(token);
-    const user = await User.findById(decoded.id).select('-password');
-    if (!user || !user.isActive) {
+    const user = await User.findById(decoded.id || decoded.sub).select('-password');
+    if (!user || !user.isActive || (user.status && user.status !== 'active')) {
       return res.status(401).json({ success: false, message: 'Invalid refresh token' });
     }
 
@@ -302,8 +240,8 @@ const refreshToken = asyncHandler(async (req, res) => {
       return res.status(401).json({ success: false, message: 'Refresh token has been revoked' });
     }
 
-    const newToken = generateToken({ id: user._id, role: user.role, collegeId: user.collegeId, tokenVersion: user.tokenVersion || 0 });
-    const newRefreshToken = generateRefreshToken({ id: user._id, role: user.role, collegeId: user.collegeId, tokenVersion: user.tokenVersion || 0 });
+    const newToken = generateToken({ id: user._id, sub: user._id, role: user.role, collegeId: user.collegeId, tokenVersion: user.tokenVersion || 0 });
+    const newRefreshToken = generateRefreshToken({ id: user._id, sub: user._id, role: user.role, collegeId: user.collegeId, tokenVersion: user.tokenVersion || 0 });
 
     res.json({
       success: true,
@@ -319,9 +257,13 @@ const refreshToken = asyncHandler(async (req, res) => {
 // @route   POST /api/auth/forgot-password
 // @access  Public
 const forgotPassword = asyncHandler(async (req, res) => {
-  const { email } = req.body;
+  const email = req.body?.email;
+  const phone = req.body?.phone;
+  if (!email && phone) {
+    return sendPhoneOTP(req, res);
+  }
   if (!email) {
-    return res.status(400).json({ success: false, message: 'Email is required' });
+    return res.status(400).json({ success: false, message: 'Email or phone is required' });
   }
 
   const user = await User.findOne({ email: email.toLowerCase() });
@@ -414,7 +356,9 @@ const getMe = asyncHandler(async (req, res) => {
     }
   }
 
-  res.json({ success: true, user });
+  const dialect = req.clientDialect || 'website';
+  const serializedUser = user ? serializeUserForDialect(user, dialect) : null;
+  res.json({ success: true, user: serializedUser, data: serializedUser });
 });
 
 // @desc    Update profile
@@ -495,18 +439,12 @@ const updateProfile = asyncHandler(async (req, res) => {
     userIds: [String(user._id)],
     resource: 'profile',
     action: 'updated',
-    user: {
-      id: user._id,
-      name: user.name,
-      email: user.email,
-      avatar: user.avatar,
-      phone: user.phone,
-      role: user.role,
-      collegeId: user.collegeId,
-    },
+    user: serializeUserForDialect(user, 'website'),
   });
 
-  res.json({ success: true, message: 'Profile updated', user });
+  const dialect = req.clientDialect || 'website';
+  const serializedUser = serializeUserForDialect(user, dialect);
+  res.json({ success: true, message: 'Profile updated', user: serializedUser });
 });
 
 // @desc    Change password
@@ -554,9 +492,13 @@ const changePassword = asyncHandler(async (req, res) => {
 // @route   POST /api/auth/send-otp
 // @access  Public
 const sendOTPHandler = asyncHandler(async (req, res) => {
-  const { email } = req.body;
+  const email = req.body?.email;
+  const phone = req.body?.phone;
+  if (!email && phone) {
+    return sendPhoneOTP(req, res);
+  }
   if (!email) {
-    return res.status(400).json({ success: false, message: 'Email is required' });
+    return res.status(400).json({ success: false, message: 'Email or phone is required' });
   }
 
   // Generate 6-digit OTP
@@ -590,7 +532,11 @@ const sendOTPHandler = asyncHandler(async (req, res) => {
 // @route   POST /api/auth/verify-otp-login
 // @access  Public
 const verifyOTPLogin = asyncHandler(async (req, res) => {
-  const { email, otp, role } = req.body;
+  const { email, phone, otp, role } = req.body;
+
+  if (!email && phone) {
+    return verifyPhoneOTP(req, res);
+  }
 
   if (!email || !otp) {
     return res.status(400).json({ success: false, message: 'Email and OTP are required' });
@@ -639,34 +585,32 @@ const verifyOTPLogin = asyncHandler(async (req, res) => {
     });
   }
 
+  // Block deactivated/suspended accounts even on OTP login
+  if (!user.isActive || (user.status && user.status !== 'active')) {
+    return res.status(401).json({ success: false, message: 'Account has been deactivated' });
+  }
+
   // Update last login
   user.lastLogin = new Date();
   await user.save({ validateBeforeSave: false });
 
   logAudit(req, 'otp-login', 'user', { resourceId: user._id, description: `OTP login: ${user.email}`, metadata: { role: user.role } });
 
-  const token = generateToken({ id: user._id, role: user.role, collegeId: user.collegeId, tokenVersion: user.tokenVersion || 0 });
-  const refreshToken = generateRefreshToken({ id: user._id, role: user.role, collegeId: user.collegeId, tokenVersion: user.tokenVersion || 0 });
+  const token = generateToken({ id: user._id, sub: user._id, role: user.role, collegeId: user.collegeId, tokenVersion: user.tokenVersion || 0 });
+  const refreshToken = generateRefreshToken({ id: user._id, sub: user._id, role: user.role, collegeId: user.collegeId, tokenVersion: user.tokenVersion || 0 });
 
   let subscriptionActive = null;
-  if (user.role === 'collegeAdmin' && user.collegeId) {
+  if (isCollegeAdmin(user) && user.collegeId) {
     subscriptionActive = await hasActiveCollegeAccess(user.collegeId);
   }
 
+  const dialect = req.clientDialect || 'website';
   res.json({
     success: true,
     message: 'Login successful',
     token,
     refreshToken,
-    user: {
-      id: user._id,
-      name: user.name,
-      email: user.email,
-      role: user.role,
-      collegeId: user.collegeId,
-      avatar: user.avatar,
-      lastLogin: user.lastLogin,
-    },
+    user: serializeUserForDialect(user, dialect),
     subscriptionActive,
   });
 });
@@ -675,9 +619,13 @@ const verifyOTPLogin = asyncHandler(async (req, res) => {
 // @route   POST /api/auth/send-verification-otp
 // @access  Public
 const sendVerificationOTP = asyncHandler(async (req, res) => {
-  const { email } = req.body;
+  const email = req.body?.email;
+  const phone = req.body?.phone;
+  if (!email && phone) {
+    return sendPhoneOTP(req, res);
+  }
   if (!email) {
-    return res.status(400).json({ success: false, message: 'Email is required' });
+    return res.status(400).json({ success: false, message: 'Email or phone is required' });
   }
 
   const user = await User.findOne({ email: email.toLowerCase() });
@@ -855,8 +803,78 @@ const googleOriginCheck = asyncHandler(async (req, res) => {
   res.json({ success: true, allowed });
 });
 
+const pendingOAuthStates = new Map();
+const APP_OAUTH_REDIRECT = process.env.GOOGLE_APP_REDIRECT_URI || 'vishvaerp://auth';
+
+function pruneOAuthStates() {
+  const cutoff = Date.now() - 10 * 60 * 1000;
+  for (const [k, ts] of pendingOAuthStates) {
+    if (ts < cutoff) pendingOAuthStates.delete(k);
+  }
+}
+
+const googleStart = asyncHandler(async (req, res) => {
+  const clientId = GOOGLE_CLIENT_IDS[0];
+  const clientSecret = process.env.GOOGLE_CLIENT_SECRET;
+  const redirectUri = process.env.GOOGLE_REDIRECT_URI;
+  if (!clientId || !clientSecret || !redirectUri) {
+    return res.status(503).json({ success: false, message: 'Google Sign-In OAuth redirect is not configured on this server.' });
+  }
+  pruneOAuthStates();
+  const state = crypto.randomBytes(24).toString('hex');
+  pendingOAuthStates.set(state, Date.now());
+  const oauthClient = new OAuth2Client(clientId, clientSecret, redirectUri);
+  const authUrl = oauthClient.generateAuthUrl({
+    access_type: 'online',
+    scope: ['openid', 'email', 'profile'],
+    state,
+    prompt: 'select_account',
+  });
+  return res.redirect(authUrl);
+});
+
+const googleCallback = asyncHandler(async (req, res) => {
+  const fail = (msg) => res.redirect(`${APP_OAUTH_REDIRECT}?error=${encodeURIComponent(msg)}`);
+  const { code, state, error } = req.query || {};
+  if (error) return fail(String(error));
+  if (!code) return res.status(400).json({ success: false, message: 'Missing authorization code.' });
+  if (!state || !pendingOAuthStates.has(state)) return fail('Sign-in session expired. Please try again.');
+  pendingOAuthStates.delete(state);
+
+  const clientId = GOOGLE_CLIENT_IDS[0];
+  const clientSecret = process.env.GOOGLE_CLIENT_SECRET;
+  const redirectUri = process.env.GOOGLE_REDIRECT_URI;
+  const oauthClient = new OAuth2Client(clientId, clientSecret, redirectUri);
+  try {
+    const { tokens } = await oauthClient.getToken(String(code));
+    if (!tokens?.id_token) return fail('No identity token returned by Google.');
+    const ticket = await oauthClient.verifyIdToken({ idToken: tokens.id_token, audience: GOOGLE_CLIENT_IDS });
+    const payload = ticket.getPayload();
+    if (!payload?.email || payload.email_verified !== true) return fail('Google account email is not verified.');
+
+    let user = await User.findOne({ email: payload.email.toLowerCase() });
+    if (!user) {
+      user = await User.create({
+        name: payload.name || payload.email.split('@')[0],
+        email: payload.email.toLowerCase(),
+        password: crypto.randomBytes(32).toString('hex'),
+        role: 'student',
+        isEmailVerified: true,
+        googleId: payload.sub,
+        avatar: payload.picture || null,
+      });
+    }
+    if (!user.isActive || (user.status && user.status !== 'active')) return fail('Account has been deactivated.');
+    const jwtTok = generateToken({ id: user._id, sub: user._id, role: user.role, collegeId: user.collegeId, tokenVersion: user.tokenVersion || 0 });
+    return res.redirect(`${APP_OAUTH_REDIRECT}?token=${encodeURIComponent(jwtTok)}&ok=1`);
+  } catch (err) {
+    return fail(err.message || 'Google sign-in failed.');
+  }
+});
+
 const googleLogin = asyncHandler(async (req, res) => {
-  const { credential, role } = req.body;
+  const credential = req.body?.credential || req.body?.idToken;
+  const role = req.body?.role;
   if (!credential) {
     return res.status(400).json({ success: false, message: 'Google credential is required' });
   }
@@ -895,17 +913,20 @@ const googleLogin = asyncHandler(async (req, res) => {
   let user = await User.findOne({ email: email.toLowerCase() });
 
   if (!user) {
-    if (role && !GOOGLE_PROVISION_ROLES.has(role)) {
+    const requestedCanonical = canonicalRole(role);
+    if (role && !GOOGLE_PROVISION_ROLES.has(role) && !GOOGLE_PROVISION_ROLES.has(requestedCanonical)) {
       return res.status(403).json({
         success: false,
         message: `${role} accounts cannot be created with Google sign-in. Pick another role or sign in with your password.`,
       });
     }
-    const userRole = GOOGLE_PROVISION_ROLES.has(role) ? role : 'student';
+    const userRole = GOOGLE_PROVISION_ROLES.has(role)
+      ? role
+      : (GOOGLE_PROVISION_ROLES.has(requestedCanonical) ? toWebsiteRole(requestedCanonical) : 'student');
 
     // College admins get their own college + trial subscription (same as normal registration)
     let assignedCollegeId = null;
-    if (userRole === 'collegeAdmin') {
+    if (isCollegeAdmin({ role: userRole })) {
       const { endDate } = buildTrialWindow();
       const newCollege = await College.create({
         name: `${name || email.split('@')[0]}'s College`,
@@ -930,7 +951,7 @@ const googleLogin = asyncHandler(async (req, res) => {
       googleId,
     });
 
-    if (userRole === 'collegeAdmin' && assignedCollegeId) {
+    if (isCollegeAdmin({ role: userRole }) && assignedCollegeId) {
       await College.findByIdAndUpdate(assignedCollegeId, { adminId: user._id }, { runValidators: false });
       await ensureCollegeTrialSubscription(assignedCollegeId, 'basic');
     }
@@ -940,7 +961,7 @@ const googleLogin = asyncHandler(async (req, res) => {
     await user.save({ validateBeforeSave: false });
   }
 
-  if (!user.isActive) {
+  if (!user.isActive || (user.status && user.status !== 'active')) {
     return res.status(401).json({ success: false, message: 'Account has been deactivated' });
   }
 
@@ -949,11 +970,11 @@ const googleLogin = asyncHandler(async (req, res) => {
 
   logAudit(req, 'google-login', 'user', { resourceId: user._id, description: `Google login: ${user.email}`, metadata: { role: user.role } });
 
-  const token = generateToken({ id: user._id, role: user.role, collegeId: user.collegeId, tokenVersion: user.tokenVersion || 0 });
-  const refreshToken = generateRefreshToken({ id: user._id, role: user.role, collegeId: user.collegeId, tokenVersion: user.tokenVersion || 0 });
+  const token = generateToken({ id: user._id, sub: user._id, role: user.role, collegeId: user.collegeId, tokenVersion: user.tokenVersion || 0 });
+  const refreshToken = generateRefreshToken({ id: user._id, sub: user._id, role: user.role, collegeId: user.collegeId, tokenVersion: user.tokenVersion || 0 });
 
   let subscriptionActive = null;
-  if (user.role === 'collegeAdmin' && user.collegeId) {
+  if (isCollegeAdmin(user) && user.collegeId) {
     subscriptionActive = await hasActiveCollegeAccess(user.collegeId);
   }
 
@@ -965,19 +986,15 @@ const googleLogin = asyncHandler(async (req, res) => {
     if (linked.length > 0) children = linked;
   }
 
+  const dialect = req.clientDialect || 'website';
+  const baseUser = serializeUserForDialect(user, dialect);
   res.json({
     success: true,
     message: 'Google login successful',
     token,
     refreshToken,
     user: {
-      id: user._id,
-      name: user.name,
-      email: user.email,
-      role: user.role,
-      collegeId: user.collegeId,
-      avatar: user.avatar,
-      lastLogin: user.lastLogin,
+      ...baseUser,
       ...(user.role === 'parent' ? { children } : {}),
     },
     subscriptionActive,
@@ -1077,35 +1094,59 @@ const verifyPhoneOTP = asyncHandler(async (req, res) => {
     });
   }
 
+  if (!user.isActive || (user.status && user.status !== 'active')) {
+    return res.status(401).json({ success: false, message: 'Account has been deactivated' });
+  }
+
   user.lastLogin = new Date();
   await user.save({ validateBeforeSave: false });
 
   logAudit(req, 'phone-otp-login', 'user', { resourceId: user._id, description: `Phone OTP login: ${cleaned}`, metadata: { role: user.role } });
 
-  const token = generateToken({ id: user._id, role: user.role, collegeId: user.collegeId, tokenVersion: user.tokenVersion || 0 });
-  const refreshToken = generateRefreshToken({ id: user._id, role: user.role, collegeId: user.collegeId, tokenVersion: user.tokenVersion || 0 });
+  const token = generateToken({ id: user._id, sub: user._id, role: user.role, collegeId: user.collegeId, tokenVersion: user.tokenVersion || 0 });
+  const refreshToken = generateRefreshToken({ id: user._id, sub: user._id, role: user.role, collegeId: user.collegeId, tokenVersion: user.tokenVersion || 0 });
 
   let subscriptionActive = null;
-  if (user.role === 'collegeAdmin' && user.collegeId) {
+  if (isCollegeAdmin(user) && user.collegeId) {
     subscriptionActive = await hasActiveCollegeAccess(user.collegeId);
   }
 
+  const dialect = req.clientDialect || 'website';
   res.json({
     success: true,
     message: 'Login successful',
     token,
     refreshToken,
-    user: {
-      id: user._id,
-      name: user.name,
-      email: user.email,
-      phone: user.phone,
-      role: user.role,
-      collegeId: user.collegeId,
-      avatar: user.avatar,
-      lastLogin: user.lastLogin,
-    },
+    user: serializeUserForDialect(user, dialect),
     subscriptionActive,
+  });
+});
+
+// @desc    Mint short-lived, scope-bound download ticket for protected GET exports
+// @route   POST /api/auth/download-ticket
+// @access  Private
+const downloadTicket = asyncHandler(async (req, res) => {
+  const pathInput = req.body?.path || req.body?.url || req.query?.path;
+  if (!pathInput || typeof pathInput !== 'string') {
+    return res.status(400).json({ success: false, message: 'Download path is required' });
+  }
+  const normalized = normalizeTicketPath(pathInput);
+  if (!normalized || !normalized.startsWith('/api')) {
+    return res.status(400).json({ success: false, message: 'Download path must be a /api path' });
+  }
+
+  const ticket = generateDownloadTicket({
+    userId: req.user._id,
+    collegeId: req.collegeId || req.user.collegeId || null,
+    path: normalized,
+    ttlSeconds: 90,
+  });
+
+  res.json({
+    success: true,
+    ticket,
+    expiresIn: 90,
+    path: normalized,
   });
 });
 
@@ -1137,7 +1178,10 @@ module.exports = {
   verifyEmail,
   checkDevice,
   googleLogin,
+  googleStart,
+  googleCallback,
   googleOriginCheck,
   sendPhoneOTP,
   verifyPhoneOTP,
+  downloadTicket,
 };

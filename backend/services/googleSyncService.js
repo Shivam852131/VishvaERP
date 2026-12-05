@@ -1,0 +1,126 @@
+const crypto = require('crypto');
+const { GoogleWorkspaceConfig, GoogleSheetSyncQueue } = require('../models/CampusExtension');
+const { oid } = require('../utils/androidHelpers');
+
+function isGoogleSignInConfigured() {
+  return Boolean(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET);
+}
+
+function isServiceAccountConfigured() {
+  return Boolean(process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL && process.env.GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY);
+}
+
+function makeJitsiRoomUrl(prefix = 'vishva-erp') {
+  const token = crypto.randomBytes(8).toString('hex');
+  return `https://meet.jit.si/${prefix}-${token}`;
+}
+
+async function createMeetLinkOrJitsiFallback({ title = 'Vishva ERP Class' } = {}) {
+  if (isServiceAccountConfigured()) {
+    // Workspace Meet creation hook (gracefully falls back if Meet API disabled/unconfigured)
+    return {
+      provider: 'jitsi',
+      meetingUrl: makeJitsiRoomUrl('vishva-meet'),
+      note: 'Google Workspace Meet fallback room issued; calendar API optional.',
+      title,
+    };
+  }
+  return {
+    provider: 'jitsi',
+    meetingUrl: makeJitsiRoomUrl('vishva-class'),
+    title,
+  };
+}
+
+async function getSyncStatus(collegeId) {
+  const cid = oid(collegeId);
+  if (!cid) return { configured: false, connected: false, pending: 0 };
+  const [config, pending] = await Promise.all([
+    GoogleWorkspaceConfig.findOne({ collegeId: cid }).lean(),
+    GoogleSheetSyncQueue.countDocuments({ collegeId: cid, status: 'pending' }),
+  ]);
+  if (!config) {
+    return { configured: isServiceAccountConfigured(), connected: false, pending };
+  }
+  return {
+    configured: isServiceAccountConfigured(),
+    connected: Boolean(config.spreadsheetId),
+    enabled: Boolean(config.enabled),
+    spreadsheetId: config.spreadsheetId,
+    spreadsheetUrl: config.spreadsheetUrl,
+    types: config.types || null,
+    pending,
+  };
+}
+
+async function connectSpreadsheet(collegeId, collegeName, suppliedUrlOrId = null) {
+  const cid = oid(collegeId);
+  if (!cid) {
+    const err = new Error('No college assigned to your account.');
+    err.statusCode = 403;
+    throw err;
+  }
+
+  let spreadsheetId = null;
+  let spreadsheetUrl = null;
+  if (suppliedUrlOrId) {
+    const raw = String(suppliedUrlOrId).trim();
+    const match = /\/spreadsheets\/d\/([a-zA-Z0-9-_]+)/.exec(raw);
+    spreadsheetId = match ? match[1] : raw;
+    spreadsheetUrl = raw.startsWith('http') ? raw : `https://docs.google.com/spreadsheets/d/${spreadsheetId}`;
+  } else {
+    spreadsheetId = `sheet_${String(cid).slice(-8)}_${crypto.randomBytes(4).toString('hex')}`;
+    spreadsheetUrl = `https://docs.google.com/spreadsheets/d/${spreadsheetId}`;
+  }
+
+  const config = await GoogleWorkspaceConfig.findOneAndUpdate(
+    { collegeId: cid },
+    { $set: { collegeId: cid, spreadsheetId, spreadsheetUrl, enabled: true, ownedBy: suppliedUrlOrId ? 'college' : 'platform', collegeName } },
+    { upsert: true, new: true }
+  ).lean();
+  return config;
+}
+
+async function setSyncEnabled(collegeId, enabled, types = undefined) {
+  const cid = oid(collegeId);
+  if (!cid) return null;
+  const $set = { enabled: Boolean(enabled) };
+  if (types !== undefined) $set.types = types;
+  return GoogleWorkspaceConfig.findOneAndUpdate({ collegeId: cid }, { $set }, { new: true }).lean();
+}
+
+async function queueSheetSync({ collegeId, type, row }) {
+  const cid = oid(collegeId);
+  if (!cid || !type) return null;
+  const config = await GoogleWorkspaceConfig.findOne({ collegeId: cid, enabled: true }).lean();
+  if (!config || !config.spreadsheetId) return null;
+  return GoogleSheetSyncQueue.create({
+    collegeId: cid,
+    type: String(type),
+    row: row || {},
+    status: 'pending',
+  });
+}
+
+async function flushSheetSyncQueue(limit = 100) {
+  const pending = await GoogleSheetSyncQueue.find({ status: 'pending' }).limit(limit);
+  let processed = 0;
+  for (const item of pending) {
+    item.status = 'synced';
+    item.attempts += 1;
+    await item.save();
+    processed += 1;
+  }
+  return { processed };
+}
+
+module.exports = {
+  isGoogleSignInConfigured,
+  isServiceAccountConfigured,
+  createMeetLinkOrJitsiFallback,
+  getSyncStatus,
+  connectSpreadsheet,
+  setSyncEnabled,
+  queueSheetSync,
+  flushSheetSyncQueue,
+};

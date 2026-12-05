@@ -74,6 +74,9 @@ router.route('/')
   .get(authorize('collegeAdmin', 'superadmin', 'student', 'faculty', 'parent'), getHostels)
   .post(authorize('collegeAdmin', 'superadmin'), addHostel);
 
+// Mount Android hostel extensions (/allocations, /:id/allocate [admin-only SEC-HOSTEL-01], /stats) BEFORE /:id
+router.use('/', require('./campusOpsAndroid').hostelExtRouter);
+
 // Single hostel operations
 router.route('/:id')
   .get(authorize('collegeAdmin', 'superadmin', 'faculty'), getHostelById)

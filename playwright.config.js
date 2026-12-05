@@ -13,9 +13,10 @@ module.exports = defineConfig({
   use: {
     baseURL: process.env.E2E_BASE_URL || `http://localhost:${process.env.PORT || 3000}`,
     headless: process.env.PW_HEADLESS === 'false' ? false : true,
+    ...(process.env.PW_CHANNEL ? { channel: process.env.PW_CHANNEL } : {}),
     trace: 'retain-on-failure',
     screenshot: 'only-on-failure',
-    video: 'retain-on-failure',
+    video: process.env.PW_VIDEO || 'retain-on-failure',
     viewport: { width: 1440, height: 900 },
   },
 });
