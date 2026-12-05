@@ -71,15 +71,17 @@ app.use(dialectMiddleware());
 app.use(cors(corsOptions));
 app.use(helmet({
   crossOriginEmbedderPolicy: false,
+  // Allow Google Identity Services popups/iframes to exchange postMessage tokens safely
+  crossOriginOpenerPolicy: { policy: 'same-origin-allow-popups' },
   contentSecurityPolicy: isProduction ? {
     directives: {
       defaultSrc: ["'self'"],
-      scriptSrc: ["'self'", "'unsafe-inline'", "'unsafe-eval'", "https://cdn.jsdelivr.net", "https://cdnjs.cloudflare.com", "https://checkout.razorpay.com", "https://meet.jit.si", "https://8x8.vc"],
-      styleSrc: ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com", "https://cdnjs.cloudflare.com", "https://cdn.jsdelivr.net"],
+      scriptSrc: ["'self'", "'unsafe-inline'", "'unsafe-eval'", "https://cdn.jsdelivr.net", "https://cdnjs.cloudflare.com", "https://checkout.razorpay.com", "https://meet.jit.si", "https://8x8.vc", "https://accounts.google.com"],
+      styleSrc: ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com", "https://cdnjs.cloudflare.com", "https://cdn.jsdelivr.net", "https://accounts.google.com"],
       fontSrc: ["'self'", "https://fonts.gstatic.com", "https://cdnjs.cloudflare.com", "data:"],
       imgSrc: ["'self'", "data:", "blob:", "https:"],
-      connectSrc: ["'self'", "ws:", "wss:", "https://api.razorpay.com", "https://meet.jit.si", "https://8x8.vc"],
-      frameSrc: ["'self'", "https://api.razorpay.com", "https://checkout.razorpay.com", "https://meet.jit.si", "https://8x8.vc"],
+      connectSrc: ["'self'", "ws:", "wss:", "https://api.razorpay.com", "https://meet.jit.si", "https://8x8.vc", "https://accounts.google.com"],
+      frameSrc: ["'self'", "https://api.razorpay.com", "https://checkout.razorpay.com", "https://meet.jit.si", "https://8x8.vc", "https://accounts.google.com"],
       mediaSrc: ["'self'", "blob:", "data:", "https:"],
       workerSrc: ["'self'", "blob:"],
       manifestSrc: ["'self'"],
