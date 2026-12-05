@@ -2,7 +2,7 @@ const express = require('express');
 const { body, validationResult } = require('express-validator');
 const asyncHandler = require('../middleware/asyncHandler');
 const { protect } = require('../middleware/auth');
-const { authorize } = require('../middleware/rbac');
+const { authorize, sameCollege } = require('../middleware/rbac');
 const User = require('../models/User');
 const pushService = require('../services/pushNotificationService');
 const {
@@ -17,12 +17,12 @@ const {
 const router = express.Router();
 
 router.use(protect);
+router.use(sameCollege);
 
 router.get('/', getNotifications);
 router.post('/', authorize('superadmin', 'collegeAdmin'), createNotification);
-router.put('/:id/read', markAsRead);
 router.post('/read-all', markAllAsRead);
-router.delete('/:id', deleteNotification);
+router.post('/read/:id', markAsRead);
 router.post('/test-self', sendSelfTestNotification);
 
 router.get('/status', asyncHandler(async (req, res) => {
@@ -89,5 +89,8 @@ router.post('/test', authorize('superadmin', 'collegeAdmin'), asyncHandler(async
 
   res.json({ success: true, result });
 }));
+
+router.put('/:id/read', markAsRead);
+router.delete('/:id', deleteNotification);
 
 module.exports = router;

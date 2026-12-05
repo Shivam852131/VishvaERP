@@ -278,7 +278,11 @@
       window.URL.revokeObjectURL(url);
       showToast('Receipt downloaded successfully', 'success');
     } catch (e) {
-      window.open(`/api/reports/fee-receipt/${feeId}${token ? `?token=${encodeURIComponent(token)}` : ''}`, '_blank');
+      if (window.api?.openProtectedDownload) {
+        window.api.openProtectedDownload(`/api/reports/fee-receipt/${feeId}`).catch(() => showToast('Receipt download failed', 'error'));
+      } else {
+        showToast('Receipt download failed', 'error');
+      }
     }
   }
 

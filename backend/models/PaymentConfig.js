@@ -9,6 +9,11 @@ const paymentConfigSchema = new mongoose.Schema({
     unique: true,
     index: true,
   },
+  provider: {
+    type: String,
+    enum: ['razorpay', 'cashfree', 'stripe', 'manual'],
+    default: 'razorpay',
+  },
   keyId: {
     type: String,
     required: true,
@@ -48,8 +53,9 @@ paymentConfigSchema.pre('save', function (next) {
 // Decryption helper method
 paymentConfigSchema.methods.getDecryptedSecrets = function () {
   return {
+    provider: this.provider || 'razorpay',
     keyId: this.keyId,
-    keySecret: isEncrypted(this.keySecret) ? decrypt(this.keySecret) : this.keySecret,
+    keySecret: this.keySecret && isEncrypted(this.keySecret) ? decrypt(this.keySecret) : this.keySecret,
     webhookSecret: this.webhookSecret && isEncrypted(this.webhookSecret) ? decrypt(this.webhookSecret) : this.webhookSecret,
   };
 };

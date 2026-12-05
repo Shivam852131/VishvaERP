@@ -1,0 +1,95 @@
+collection,files,file_count
+"academic_sessions","routes/academic-structure.js",1
+"admission_applications","routes/admission.js",1
+"ai_assignment_checks","routes/ai.js",1
+"ai_messages","routes/ai.js",1
+"ai_sessions","routes/ai.js",1
+"announcements","routes/notifications.js",1
+"assessment_attempts","ml/performancePredictor.js; routes/assessments.js; routes/skills.js",3
+"assessments","careerData.js; routes/assessments.js",2
+"asset_maintenance","routes/campus.js",1
+"assets","routes/campus.js",1
+"assignments","routes/academics.js; routes/dashboard.js",2
+"attendance","ml/performancePredictor.js",1
+"attendance_audit_log","routes/attendance.js",1
+"attendance_records","routes/academics.js; routes/attendance-analytics.js; routes/attendance.js; routes/dashboard.js; routes/live-classes.js; routes/placement.js",6
+"attendance_roll_entries","routes/attendance-analytics.js; routes/attendance.js",2
+"attendance_sessions","routes/academics.js; routes/attendance-analytics.js; routes/attendance.js",3
+"book_issues","routes/dashboard.js; routes/library.js",2
+"books","routes/dashboard.js; routes/library.js",2
+"branches","routes/academic-structure.js",1
+"canteen_items","routes/canteen.js",1
+"canteen_orders","routes/canteen.js",1
+"chat_messages","routes/chat.js",1
+"classrooms","routes/attendance-analytics.js; routes/attendance.js",2
+"colleges","routes/academic-structure.js; routes/admin-payments.js; routes/admin-users.js; routes/attendance.js; routes/auth.js; routes/college-payments.js; routes/colleges.js; routes/dashboard.js; routes/fees.js; routes/google.js; routes/payment-config.js; routes/reports.js; utils.js",13
+"course_enrollments","routes/academic-structure.js; routes/academics.js; routes/attendance-analytics.js; routes/attendance.js; routes/dashboard.js",5
+"courses","routes/academic-structure.js; routes/academics.js; routes/attendance-analytics.js; routes/attendance.js; routes/dashboard.js; routes/live-classes.js",6
+"events","routes/academics.js",1
+"exam_prep_attempts","routes/exam-prep.js",1
+"exam_prep_bookmarks","routes/exam-prep.js",1
+"exam_prep_mastery","routes/exam-prep.js",1
+"exam_prep_practice_sessions","routes/exam-prep.js",1
+"exam_prep_questions","routes/exam-prep.js",1
+"exam_prep_quizzes","routes/exam-prep.js",1
+"exam_results","routes/academics.js; routes/ai.js; routes/dashboard.js; routes/placement.js; routes/reports.js",5
+"exams","routes/academics.js",1
+"face_profiles","routes/attendance.js; routes/dashboard.js",2
+"faculty_assignments","routes/academic-structure.js; routes/academics.js",2
+"fee_payments","routes/admin-payments.js; routes/college-payments.js; routes/fees.js; routes/webhooks.js",4
+"fees","routes/admin-payments.js; routes/college-payments.js; routes/dashboard.js; routes/fees.js; routes/webhooks.js",5
+"gate_passes","routes/campus.js; routes/gatepass.js",2
+"generated_exams","routes/academics.js",1
+"generated_question_papers","routes/academics.js",1
+"google_sheet_sync_queue","services/googleSheets.js (dynamic)",1
+"google_workspace_configs","services/googleSheets.js (dynamic)",1
+"grievances","routes/campus.js",1
+"hostel_allocations","routes/campus.js",1
+"hostels","routes/campus.js",1
+"interview_questions","routes/ai.js",1
+"leave_requests","routes/attendance-analytics.js",1
+"live_messages","routes/live-classes.js",1
+"live_participants","routes/live-classes.js",1
+"live_polls","routes/live-classes.js",1
+"live_questions","routes/live-classes.js",1
+"live_sessions","routes/google.js; routes/live-classes.js",2
+"localshare_audit_logs","routes/localshare.js",1
+"localshare_downloads","routes/localshare.js",1
+"localshare_feedback","routes/localshare.js",1
+"localshare_participants","routes/localshare.js",1
+"localshare_sessions","routes/localshare.js; socket.js",2
+"mentors","careerData.js; routes/mentorship.js",2
+"mentorship_connections","routes/mentorship.js; routes/skills.js",2
+"mentorship_goals","routes/mentorship.js",1
+"mentorship_sessions","routes/google.js; routes/mentorship.js; routes/skills.js",3
+"mess_menus","routes/campus.js",1
+"notes","routes/academics.js",1
+"notifications","routes/attendance-analytics.js; routes/attendance.js; routes/chat.js; routes/college-payments.js; routes/fees.js; routes/notifications.js; routes/webhooks.js",7
+"payment_configs","routes/admin-payments.js; routes/college-payments.js; routes/payment-config.js; routes/webhooks.js",4
+"payment_receipts","routes/college-payments.js; routes/fees.js; routes/webhooks.js",3
+"placement_applications","routes/placement.js; routes/skills.js",2
+"placement_drives","careerData.js; routes/placement.js",2
+"processed_payments","paymentIdempotency.js",1
+"programs","routes/academic-structure.js",1
+"question_bank_items","routes/academics.js",1
+"reminders","routes/dashboard.js",1
+"rooms","routes/campus.js",1
+"schedules","routes/attendance.js",1
+"sections","routes/academic-structure.js",1
+"security_audit_log","audit.js; routes/admin-audit.js; routes/admin-payments.js",3
+"skill_endorsements","routes/skills.js",1
+"student_certifications","routes/assessments.js; routes/skills.js",2
+"student_enrollments","routes/academic-structure.js",1
+"student_projects","routes/skills.js",1
+"student_skills","ml/careerRecommender.js; ml/performancePredictor.js; routes/skills.js; skillProfile.js",4
+"study_plans","routes/ai.js",1
+"submissions","routes/academics.js; routes/dashboard.js",2
+"subscriptions","routes/fees.js; routes/webhooks.js",2
+"timetable_slots","routes/academics.js; routes/dashboard.js",2
+"transport_enrollments","routes/campus.js",1
+"transport_routes","routes/campus.js",1
+"users","auth.js; routes/academic-structure.js; routes/academics.js; routes/admin-users.js; routes/attendance-analytics.js; routes/attendance.js; routes/auth.js; routes/campus.js; routes/chat.js; routes/dashboard.js; routes/fees.js; routes/library.js; routes/notifications.js; routes/reports.js; routes/skills.js; routes/twilio.js; routes/webhooks.js",17
+"visitors","routes/campus.js",1
+"wallet_topup_orders","routes/canteen.js; wallet.js",2
+"wallet_transactions","routes/canteen.js; wallet.js",2
+"webhook_logs","routes/admin-payments.js; routes/webhooks.js",2

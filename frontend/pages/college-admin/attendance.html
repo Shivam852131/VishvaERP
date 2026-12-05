@@ -967,7 +967,7 @@
       const params=new URLSearchParams({start,end});
       if(subjectId)params.append('subjectId',subjectId);
       if(semester)params.append('semester',semester);
-      window.open((window.BACKEND_ORIGIN||'')+'/api/attendance/export?'+params+'&format=print','_blank');
+      window.api.openProtectedDownload('/api/attendance/export?'+params+'&format=print').catch(function(e){showToast(e.message||'Export failed','error');});
       return;
     }
     try{

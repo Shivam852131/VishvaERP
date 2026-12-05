@@ -53,4 +53,38 @@ router.use('/alumni', require('./alumni'));
 router.use('/face', require('./face'));
 router.use('/verification', require('./verification'));
 
+// Wave 1 & 2 Unified Platform & Academic Hierarchy Routes
+router.use('/colleges', require('./colleges'));
+router.use('/admin/users', require('./adminUsers'));
+router.use('/admin/audit-log', require('./adminAudit'));
+router.use('/academic', require('./academicStructure'));
+router.use('/courses', require('./courses'));
+router.use('/admin/courses', require('./courses'));
+router.use('/dashboard', require('./dashboard').dashboardRouter);
+router.use('/analytics', require('./dashboard').analyticsRouter);
+router.use('/reminders', require('./dashboard').remindersRouter);
+router.use('/announcements', require('./announcements'));
+router.use('/classrooms', require('./classroomsAndSchedules').classroomRouter);
+router.use('/schedules', require('./classroomsAndSchedules').scheduleRouter);
+router.use('/generated-exams', require('./generatedExamsAndQuestionBank').generatedExamsRouter);
+router.use('/question-bank', require('./generatedExamsAndQuestionBank').questionBankRouter);
+router.use('/results', require('./generatedExamsAndQuestionBank').resultsRouter);
+router.use('/hostel', require('./hostel'));
+router.use('/admin/attendance', require('./attendanceFacade').adminAttendanceRouter);
+router.use('/admin/notifications', require('./attendanceFacade').adminNotificationsRouter);
+router.use('/college-payments', require('./paymentsAndroid').collegePaymentsRouter);
+router.use('/admin/payments', require('./paymentsAndroid').adminPaymentsRouter);
+router.use('/subscription', require('./paymentsAndroid').subscriptionAliasRouter);
+router.use('/assets', require('./campusOpsAndroid').assetsRouter);
+router.use('/maintenance', require('./campusOpsAndroid').maintenanceRouter);
+router.use('/gatepass', require('./campusOpsAndroid').gatepassRouter);
+router.use('/canteen', require('./campusOpsAndroid').canteenRouter);
+router.use('/admission', require('./campusOpsAndroid').admissionRouter);
+router.use('/google', require('./commsAndGoogle').googleRouter);
+router.use('/chat', require('./commsAndGoogle').chatRouter);
+router.use('/localshare', require('./commsAndGoogle').localShareRouter);
+router.use('/twilio/whatsapp', require('./commsAndGoogle').whatsappRouter);
+router.use('/exam-prep', require('./aiPrepCareer').examPrepRouter);
+router.use('/skills', require('./aiPrepCareer').skillsRouter);
+
 module.exports = router;

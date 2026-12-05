@@ -7,6 +7,10 @@ const { emitDataChange } = require('../utils/realtime');
 const { parseSemester, regexFilter } = require('../utils/parseHelpers');
 const { logAudit } = require('../services/auditService');
 const { sendParentNotification } = require('../services/parentNotificationService');
+const { isSuperAdmin } = require('../middleware/rbac');
+const { GeneratedExam } = require('../models/GeneratedExam');
+const Course = require('../models/Course');
+const { oid } = require('../utils/androidHelpers');
 
 const calculateResultFields = (marksObtained, totalMarks) => {
     const percentage = totalMarks > 0 ? Number(((marksObtained / totalMarks) * 100).toFixed(2)) : 0;
@@ -42,22 +46,29 @@ async function resolveSubject(collegeId, payload) {
 // @desc    Create exam
 const createExam = asyncHandler(async (req, res) => {
     const subject = await resolveSubject(req.user.collegeId, req.body);
-    if (!subject && !req.body.subjectId) {
-      return res.status(400).json({ success: false, message: 'Valid subject is required' });
+    const fallbackCourse = !subject && req.body.courseId
+      ? await Course.findOne({ _id: req.body.courseId, collegeId: req.user.collegeId }).lean()
+      : null;
+    if (!subject && !req.body.subjectId && !fallbackCourse) {
+      return res.status(400).json({ success: false, message: 'Valid subject or course is required' });
     }
 
+    const totalMarks = Number(req.body.totalMarks || req.body.maxMarks || 100);
+    const examName = req.body.name || req.body.examName || req.body.title || 'Assessment';
     const exam = await Exam.create({
       collegeId: req.user.collegeId,
-      name: req.body.name || req.body.examName,
-      subjectId: subject?._id || req.body.subjectId,
+      name: examName,
+      title: req.body.title || examName,
+      subjectId: subject?._id || req.body.subjectId || undefined,
       courseId: subject?.courseId || req.body.courseId,
-      semester: parseSemester(req.body.semester || req.body.batch) || subject?.semester,
-      examType: req.body.examType || 'internal',
-      date: req.body.date,
+      semester: parseSemester(req.body.semester || req.body.batch) || subject?.semester || fallbackCourse?.semester || undefined,
+      examType: req.body.examType || req.body.type || 'internal',
+      type: req.body.type || req.body.examType || 'internal',
+      date: req.body.date || new Date(),
       startTime: req.body.startTime || req.body.time,
       duration: req.body.duration,
-      totalMarks: req.body.totalMarks || req.body.maxMarks,
-      passingMarks: req.body.passingMarks || Math.ceil((req.body.totalMarks || req.body.maxMarks || 0) * 0.4),
+      totalMarks,
+      passingMarks: req.body.passingMarks || Math.ceil(totalMarks * 0.4),
       venue: req.body.venue || req.body.room,
       instructions: req.body.instructions,
       isPublished: req.body.isPublished || false,
@@ -80,6 +91,21 @@ const getExams = asyncHandler(async (req, res) => {
       .populate('subjectId', 'name code')
       .populate('courseId', 'name code')
       .sort({ date: -1 });
+
+    if (req.clientDialect === 'android') {
+      res.setHeader('X-Total-Count', String(exams.length));
+      return res.json(exams.map((e) => ({
+        id: String(e._id),
+        course_id: e.courseId ? String(e.courseId._id || e.courseId) : undefined,
+        course_name: e.courseId?.name || e.subjectId?.name || undefined,
+        course_code: e.courseId?.code || e.subjectId?.code || undefined,
+        title: e.title || e.name,
+        type: e.type || e.examType,
+        date: e.date,
+        duration: e.duration,
+        total_marks: e.totalMarks,
+      })));
+    }
 
     res.json({ success: true, exams });
   });
@@ -236,7 +262,7 @@ const getStudentResults = asyncHandler(async (req, res) => {
   // that student's name, roll number and e-mail address.
   const student = await User.findOne({
     _id: studentId,
-    ...(req.user.role === 'superadmin' ? {} : { collegeId: req.user.collegeId }),
+    ...(isSuperAdmin(req.user) ? {} : { collegeId: req.user.collegeId }),
   }).select('name rollNo department semester email avatar');
 
   if (!student) {
@@ -492,9 +518,122 @@ const exportExamCSVTemplate = asyncHandler(async (req, res) => {
   res.status(200).send(csvContent);
 });
 
+const updateExam = asyncHandler(async (req, res) => {
+  const id = oid(req.params.id);
+  if (!id) return res.status(404).json({ success: false, message: 'Invalid exam id' });
+  const update = {};
+  if (req.body.title || req.body.name) {
+    update.title = req.body.title || req.body.name;
+    update.name = update.title;
+  }
+  if (req.body.type || req.body.examType) {
+    update.type = req.body.type || req.body.examType;
+    update.examType = update.type;
+  }
+  if (req.body.date) update.date = req.body.date;
+  if (req.body.duration !== undefined) update.duration = req.body.duration;
+  if (req.body.totalMarks !== undefined) update.totalMarks = Number(req.body.totalMarks);
+  if (req.body.courseId) update.courseId = oid(req.body.courseId);
+
+  const updated = await Exam.findOneAndUpdate(
+    { _id: id, collegeId: req.user.collegeId },
+    { $set: update },
+    { new: true }
+  ).populate('courseId', 'name code');
+  if (!updated) return res.status(404).json({ success: false, message: 'Exam not found' });
+
+  if (req.clientDialect === 'android') {
+    return res.json({
+      id: String(updated._id),
+      course_id: updated.courseId ? String(updated.courseId._id || updated.courseId) : undefined,
+      course_name: updated.courseId?.name || undefined,
+      course_code: updated.courseId?.code || undefined,
+      title: updated.title || updated.name,
+      type: updated.type || updated.examType,
+      date: updated.date,
+      duration: updated.duration,
+      total_marks: updated.totalMarks,
+    });
+  }
+  return res.json({ success: true, exam: updated });
+});
+
+const deleteExam = asyncHandler(async (req, res) => {
+  const id = oid(req.params.id);
+  if (!id) return res.status(404).json({ success: false, message: 'Invalid exam id' });
+  const result = await Exam.deleteOne({ _id: id, collegeId: req.user.collegeId });
+  if (!result.deletedCount) return res.status(404).json({ success: false, message: 'Exam not found' });
+  return res.json({ success: true, ok: true });
+});
+
+const getHallTicket = asyncHandler(async (req, res) => {
+  const id = oid(req.params.id);
+  if (!id) return res.status(404).json({ success: false, message: 'Invalid exam id' });
+  const exam = await Exam.findOne({ _id: id, collegeId: req.user.collegeId }).populate('courseId', 'name code').lean();
+  if (!exam) return res.status(404).json({ success: false, message: 'Exam not found' });
+
+  const hallTicket = {
+    student_name: req.user.name,
+    student_code: req.user.studentCode || req.user.rollNo || '',
+    exam_id: String(exam._id),
+    exam_title: exam.title || exam.name,
+    course_name: exam.courseId?.name || '',
+    course_code: exam.courseId?.code || '',
+    date: exam.date,
+    duration: exam.duration,
+    total_marks: exam.totalMarks,
+  };
+  return res.json(req.clientDialect === 'android' ? hallTicket : { success: true, hallTicket });
+});
+
+const generateExamPaper = asyncHandler(async (req, res) => {
+  const { courseId, title, type, questionCount, totalMarks, duration } = req.body || {};
+  const cid = courseId ? oid(courseId) : null;
+  if (!cid) return res.status(400).json({ success: false, message: 'courseId is required' });
+
+  const exam = await Exam.create({
+    collegeId: req.user.collegeId,
+    courseId: cid,
+    title: title || 'Generated Exam',
+    name: title || 'Generated Exam',
+    examType: type || 'practice',
+    type: type || 'practice',
+    date: new Date(),
+    duration: duration || '60 minutes',
+    totalMarks: Number(totalMarks || 50),
+    passingMarks: Math.ceil(Number(totalMarks || 50) * 0.4),
+  });
+
+  const gen = await GeneratedExam.create({
+    collegeId: req.user.collegeId,
+    examId: exam._id,
+    courseId: cid,
+    title: exam.title,
+    type: exam.type,
+    questionCount: Number(questionCount || 20),
+    totalMarks: exam.totalMarks,
+    createdById: req.user._id,
+  });
+
+  const out = {
+    id: String(gen._id),
+    exam_id: String(exam._id),
+    title: gen.title,
+    type: gen.type,
+    question_count: gen.questionCount,
+    total_marks: gen.totalMarks,
+    created_at: gen.createdAt,
+  };
+  return res.status(201).json(req.clientDialect === 'android' ? out : { success: true, generatedExam: out });
+});
+
 module.exports = {
   createExam,
   getExams,
+  updateExam,
+  deleteExam,
+  getHallTicket,
+  generateExamPaper,
   addResults,
   getStudentResults,
   getResultSheet,

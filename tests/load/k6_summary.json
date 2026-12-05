@@ -1,0 +1,165 @@
+{
+  "metrics": {
+    "http_req_waiting": {
+      "avg": 79.62409369693025,
+      "min": 0.5483,
+      "med": 67.9504,
+      "max": 452.0579,
+      "p(90)": 164.47873,
+      "p(95)": 193.79989999999967
+    },
+    "http_req_connecting": {
+      "med": 0,
+      "max": 6.6948,
+      "p(90)": 0,
+      "p(95)": 0,
+      "avg": 0.015396374918354013,
+      "min": 0
+    },
+    "http_req_tls_handshaking": {
+      "avg": 0,
+      "min": 0,
+      "med": 0,
+      "max": 0,
+      "p(90)": 0,
+      "p(95)": 0
+    },
+    "iterations": {
+      "count": 612,
+      "rate": 29.32545740993142
+    },
+    "iteration_duration": {
+      "min": 131.7286,
+      "med": 470.183,
+      "max": 949.5788,
+      "p(90)": 783.82932,
+      "p(95)": 838.0644449999993,
+      "avg": 500.5757524509803
+    },
+    "checks": {
+      "fails": 0,
+      "passes": 3060,
+      "value": 1
+    },
+    "data_sent": {
+      "count": 1149768,
+      "rate": 55093.90933872881
+    },
+    "http_req_sending": {
+      "p(95)": 0.5306249999999997,
+      "avg": 0.04118014369693011,
+      "min": 0,
+      "med": 0,
+      "max": 4.4063,
+      "p(90)": 0
+    },
+    "http_req_duration{expected_response:true}": {
+      "avg": 79.92346593729597,
+      "min": 1.5448,
+      "med": 68.0843,
+      "max": 453.7511,
+      "p(90)": 164.82951,
+      "p(95)": 193.8325149999998
+    },
+    "http_req_receiving": {
+      "med": 0,
+      "max": 3.4691,
+      "p(90)": 0.6812,
+      "p(95)": 0.8617199999999989,
+      "avg": 0.25819209666884396,
+      "min": 0
+    },
+    "vus": {
+      "value": 6,
+      "min": 2,
+      "max": 25
+    },
+    "http_req_duration": {
+      "min": 1.5448,
+      "med": 68.0843,
+      "max": 453.7511,
+      "p(90)": 164.82951,
+      "p(95)": 193.8325149999998,
+      "avg": 79.92346593729597,
+      "thresholds": {
+        "p(95)<500": false
+      }
+    },
+    "http_req_failed": {
+      "passes": 0,
+      "fails": 3062,
+      "thresholds": {
+        "rate<0.02": false
+      },
+      "value": 0
+    },
+    "data_received": {
+      "count": 4739143,
+      "rate": 227087.47746090623
+    },
+    "http_reqs": {
+      "rate": 146.72312187779414,
+      "count": 3062
+    },
+    "http_req_blocked": {
+      "avg": 0.028457282821685165,
+      "min": 0,
+      "med": 0,
+      "max": 7.752,
+      "p(90)": 0,
+      "p(95)": 0
+    },
+    "vus_max": {
+      "value": 25,
+      "min": 25,
+      "max": 25
+    }
+  },
+  "setup_data": {
+    "adminToken": "[REDACTED]",
+    "studentToken": "[REDACTED]"
+  },
+  "root_group": {
+    "groups": {},
+    "checks": {
+      "health 200": {
+        "name": "health 200",
+        "path": "::health 200",
+        "id": "8e4f90a842a57472549a6b2cf699032d",
+        "passes": 612,
+        "fails": 0
+      },
+      "fees/me 200": {
+        "name": "fees/me 200",
+        "path": "::fees/me 200",
+        "id": "bdbf31d43698fcd0932344c590c227d2",
+        "passes": 612,
+        "fails": 0
+      },
+      "courses 200": {
+        "name": "courses 200",
+        "path": "::courses 200",
+        "id": "4a359ab2e9509543d0022165a05e17c4",
+        "passes": 612,
+        "fails": 0
+      },
+      "skills catalog 200": {
+        "name": "skills catalog 200",
+        "path": "::skills catalog 200",
+        "id": "1f511fe3975f6c22af10be9cb58aaad4",
+        "passes": 612,
+        "fails": 0
+      },
+      "admin dashboard 200": {
+        "name": "admin dashboard 200",
+        "path": "::admin dashboard 200",
+        "id": "9c5423e84385c7749941c04e36ea9885",
+        "passes": 612,
+        "fails": 0
+      }
+    },
+    "name": "",
+    "path": "",
+    "id": "d41d8cd98f00b204e9800998ecf8427e"
+  }
+}

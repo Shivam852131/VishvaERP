@@ -561,10 +561,8 @@ function switchTab(tab) {
 }
 
 function exportCSV() {
-  const token = localStorage.getItem('token') || '';
-  const url = '/api/placements/export?token=' + encodeURIComponent(token);
-  window.open(url, '_blank');
   window.showToast('Exporting placement report CSV...', 'info');
+  window.api.openProtectedDownload('/api/placements/export').catch((err) => window.showToast(err.message || 'Export failed', 'error'));
 }
 
 async function loadAll() {

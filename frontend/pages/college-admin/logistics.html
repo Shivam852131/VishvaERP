@@ -318,8 +318,7 @@
 <script src="../../live/live-admin-pages.js"></script>
 <script>
 window.exportLogisticsCSV = function() {
-  const token = window.api ? window.api.getToken() : localStorage.getItem('token');
-  window.open('/api/logistics/export?token=' + encodeURIComponent(token || ''));
+  window.api.openProtectedDownload('/api/logistics/export').catch((err) => showToast(err.message || 'Export failed', 'error'));
 };
 </script>
   <script src="../../js/ui-text.js"></script>

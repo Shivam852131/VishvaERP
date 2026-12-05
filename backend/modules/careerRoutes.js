@@ -20,6 +20,8 @@ router.use(protect);
 router.use(sameCollege);
 router.use(requireSubscription);
 
+router.use('/', require('../routes/aiPrepCareer').careerAndroidExtRouter);
+
 router.get('/profile', getMyProfile);
 router.put('/profile', updateMyProfile);
 router.get('/profile/:studentId', getStudentProfile);

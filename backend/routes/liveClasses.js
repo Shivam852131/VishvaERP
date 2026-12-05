@@ -23,6 +23,9 @@ const router = express.Router();
 router.use(protect);
 router.use(sameCollege);
 
+router.use('/mobile', require('./commsAndGoogle').liveClassesExtRouter);
+router.use('/', require('./commsAndGoogle').liveClassesExtRouter);
+
 // ── General queries ──
 router.get('/', authorize('faculty', 'student', 'parent', 'collegeAdmin', 'superadmin'), listLiveClasses);
 router.get('/recordings', authorize('faculty', 'student', 'parent', 'collegeAdmin', 'superadmin'), listRecordings);

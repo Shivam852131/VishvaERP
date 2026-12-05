@@ -402,6 +402,32 @@ runTest('Seeded demo credentials are not published by default', () => {
   );
 });
 
+runTest('Website downloads use short-lived tickets (zero ?token= or bare /api/ window.open)', () => {
+  const frontendRoot = path.resolve(__dirname, '../frontend');
+  const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((d) => {
+    const p = path.join(dir, d.name);
+    if (d.isDirectory()) return walk(p);
+    return /\.(html|js)$/i.test(d.name) ? [p] : [];
+  });
+  const files = walk(frontendRoot);
+  for (const file of files) {
+    const txt = fs.readFileSync(file, 'utf8');
+    assert.strictEqual(/\?token=/.test(txt), false, `Found ?token= query leakage in ${path.relative(frontendRoot, file)}`);
+    assert.strictEqual(/window\.open\([^)]*['"]\/api\//.test(txt), false, `Found bare window.open('/api/...') in ${path.relative(frontendRoot, file)}`);
+  }
+
+  const sharedSrc = fs.readFileSync(path.join(frontendRoot, 'js/shared.js'), 'utf8');
+  const apiSrc = fs.readFileSync(path.join(frontendRoot, 'js/api.js'), 'utf8');
+  assert.ok(sharedSrc.includes("'X-Client-Dialect': 'website'"), 'shared.js must send X-Client-Dialect: website');
+  assert.ok(apiSrc.includes("'X-Client-Dialect': 'website'"), 'api.js must send X-Client-Dialect: website');
+  assert.ok(sharedSrc.includes('/v1/auth/download-ticket'), 'shared.js must mint download tickets via /v1/auth/download-ticket');
+
+  const verifySrc = fs.readFileSync(path.join(frontendRoot, 'pages/verify.html'), 'utf8');
+  const selectMatch = verifySrc.match(/<select[^>]*id="verifyRole"[\s\S]*?<\/select>/);
+  assert.ok(selectMatch, 'verify.html must contain verifyRole dropdown');
+  assert.strictEqual(/collegeAdmin|superadmin/i.test(selectMatch[0]), false, 'verifyRole dropdown must not offer admin roles');
+});
+
 console.log('\n===============================================================');
 console.log(` SUMMARY: ${passedTests} of ${totalTests} frontend security tests passed (${Math.round((passedTests/totalTests)*100)}%)`);
 console.log('===============================================================\n');

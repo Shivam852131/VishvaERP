@@ -704,9 +704,11 @@
     try { window.top.location = window.self.location.href; } catch {}
   }
 
-  const API_URL = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1'
-    ? '/api'
-    : 'https://vishvaerp.onrender.com/api';
+  const BACKEND_ORIGIN = window.__VISHVA_BACKEND_ORIGIN__
+    || document.querySelector('meta[name="vishva-backend-origin"]')?.getAttribute('content')
+    || ((window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') ? '' : 'https://vishvaerp.onrender.com');
+  window.BACKEND_ORIGIN = String(BACKEND_ORIGIN || '').replace(/\/$/, '');
+  const API_URL = `${window.BACKEND_ORIGIN}/api`;
   const GOOGLE_CLIENT_ID = '429796170500-daln01cn92kqh72vq46uumd8p7cgfg7l.apps.googleusercontent.com';
 
   let currentStep = 1;

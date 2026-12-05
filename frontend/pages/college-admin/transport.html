@@ -299,7 +299,7 @@ async function deleteRoute(id) {
 }
 
 function exportTransportCSV() {
-  window.open('/api/logistics/export?type=transport', '_blank');
+  window.api.openProtectedDownload('/api/logistics/export?type=transport').catch((err) => showToast(err.message || 'Export failed', 'error'));
 }
 </script>
   <script src="../../js/ui-text.js"></script>

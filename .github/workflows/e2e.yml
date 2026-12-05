@@ -1,0 +1,36 @@
+name: End-to-End Smoke Suite
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  e2e-smoke:
+    runs-on: ubuntu-latest
+    services:
+      mongodb:
+        image: mongo:7.0
+        ports:
+          - 27017:27017
+    env:
+      NODE_ENV: test
+      MONGO_URI: mongodb://127.0.0.1:27017/vishva_erp_e2e_ci
+      JWT_SECRET: ci-test-jwt-secret-0123456789abcdef0123456789
+      JWT_REFRESH_SECRET: ci-test-refresh-secret-0123456789abcdef
+      MASTER_ENCRYPTION_KEY: ci-test-master-key-0123456789abcdef0123
+      PORT: 5000
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: |
+          PORT=5055 node backend/server.js &
+          SERVER_PID=$!
+          sleep 3
+          E2E_BASE_URL=http://127.0.0.1:5055 npx playwright test
+          kill $SERVER_PID || true

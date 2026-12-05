@@ -166,6 +166,18 @@ const getEvents = asyncHandler(async (req, res) => {
     };
   });
 
+  if (req.clientDialect === 'android') {
+    res.setHeader('X-Total-Count', String(total));
+    return res.json(enriched.map((e) => ({
+      id: String(e._id),
+      title: e.title,
+      description: e.description || '',
+      date: e.date || (e.startDate ? new Date(e.startDate).toISOString() : ''),
+      type: e.type || e.category || 'other',
+      audience: e.audience || (Array.isArray(e.targetAudience) ? e.targetAudience[0] : 'all'),
+    })));
+  }
+
   res.json({
     success: true,
     events: enriched,

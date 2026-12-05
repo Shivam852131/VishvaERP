@@ -1,6 +1,6 @@
 const express = require('express');
 const { protect } = require('../middleware/auth');
-const { authorize } = require('../middleware/rbac');
+const { authorize, sameCollege } = require('../middleware/rbac');
 const { requireSubscription } = require('../middleware/subscription');
 const College = require('../models/College');
 const {
@@ -14,9 +14,10 @@ const {
 
 const router = express.Router();
 
-// Require auth and collegeAdmin role
+// Require auth, collegeAdmin role, and verified college scope
 router.use(protect);
 router.use(authorize('collegeAdmin'));
+router.use(sameCollege);
 
 // Dashboard is always accessible (shows subscription status)
 router.get('/dashboard', getCollegeDashboard);

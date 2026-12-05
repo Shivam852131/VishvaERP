@@ -317,50 +317,55 @@
     if (socketPromise) return socketPromise;
 
     socketPromise = (async () => {
-      const user = getUser();
-      if (!user) return null;
-      const realtimeOrigin = window.location.hostname.endsWith('vercel.app')
-        ? 'https://vishvaerp.onrender.com'
-        : window.location.origin;
+      try {
+        const user = getUser();
+        if (!user) return null;
+        const realtimeOrigin = (window.BACKEND_ORIGIN && window.BACKEND_ORIGIN.length)
+          ? window.BACKEND_ORIGIN
+          : (window.location.hostname.endsWith('vercel.app') ? 'https://vishvaerp.onrender.com' : window.location.origin);
 
-      if (!window.io) {
-        await loadScript(`${realtimeOrigin}/socket.io/socket.io.js`);
+        if (!window.io) {
+          await loadScript(`${realtimeOrigin}/socket.io/socket.io.js`);
+        }
+
+        const token = api.getToken();
+        const socket = window.io(realtimeOrigin, {
+          auth: { token },
+          query: { token },
+          transports: ['websocket', 'polling'],
+        });
+        socket.on('connect', () => {
+          const userId = getUserId(user);
+          socket.emit('join_room', `role:${user.role}`);
+          if (userId) socket.emit('join_room', `user:${userId}`);
+          if (user.collegeId) socket.emit('join_room', `college:${user.collegeId}`);
+        });
+        socket.on('platform_notice', (payload) => {
+          window.showToast?.(payload?.title || payload?.message || 'Platform update received', 'info');
+        });
+        socket.on('notification', () => {
+          if (window.erpNotifications?.fetch) {
+            window.erpNotifications.fetch(true);
+          }
+        });
+        socket.on('erp:notification', () => {
+          if (window.erpNotifications?.fetch) {
+            window.erpNotifications.fetch(true);
+          }
+        });
+        socket.on('erp:data-change', scheduleRefresh);
+        socket.on('erp:message', (payload) => {
+          if (!window.location.pathname.endsWith('/pages/messages.html')) {
+            const sender = payload?.message?.senderId?.name || 'New message';
+            window.showToast?.(`${sender}: ${payload?.message?.content || ''}`.trim(), 'info');
+          }
+          scheduleRefresh();
+        });
+        return socket;
+      } catch (err) {
+        console.warn('[Realtime] Unavailable, continuing in degraded mode:', err?.message || err);
+        return null;
       }
-
-      const token = api.getToken();
-      const socket = window.io(realtimeOrigin, {
-        auth: { token },
-        query: { token },
-        transports: ['websocket', 'polling'],
-      });
-      socket.on('connect', () => {
-        const userId = getUserId(user);
-        socket.emit('join_room', `role:${user.role}`);
-        if (userId) socket.emit('join_room', `user:${userId}`);
-        if (user.collegeId) socket.emit('join_room', `college:${user.collegeId}`);
-      });
-      socket.on('platform_notice', (payload) => {
-        window.showToast?.(payload?.title || payload?.message || 'Platform update received', 'info');
-      });
-      socket.on('notification', () => {
-        if (window.erpNotifications?.fetch) {
-          window.erpNotifications.fetch(true);
-        }
-      });
-      socket.on('erp:notification', () => {
-        if (window.erpNotifications?.fetch) {
-          window.erpNotifications.fetch(true);
-        }
-      });
-      socket.on('erp:data-change', scheduleRefresh);
-      socket.on('erp:message', (payload) => {
-        if (!window.location.pathname.endsWith('/pages/messages.html')) {
-          const sender = payload?.message?.senderId?.name || 'New message';
-          window.showToast?.(`${sender}: ${payload?.message?.content || ''}`.trim(), 'info');
-        }
-        scheduleRefresh();
-      });
-      return socket;
     })();
 
     return socketPromise;
@@ -1435,7 +1440,7 @@
 
     window.downloadStudentReceipt = async function downloadStudentReceipt(feeId) {
       window.showToast('Generating receipt...', 'info');
-      window.open(`/api/reports/fee-receipt/${feeId}`, '_blank');
+      window.api.openProtectedDownload(`/api/reports/fee-receipt/${feeId}`).catch((err) => window.showToast(err.message || 'Download failed', 'error'));
     };
 
     window.processPayment = async function processPayment() {
@@ -2140,7 +2145,7 @@
 
     window.downloadParentReceipt = async function downloadParentReceipt(feeId) {
       window.showToast('Generating receipt...', 'info');
-      window.open(`/api/reports/fee-receipt/${feeId}`, '_blank');
+      window.api.openProtectedDownload(`/api/reports/fee-receipt/${feeId}`).catch((err) => window.showToast(err.message || 'Download failed', 'error'));
     };
 
     window.processPayment = async function processPayment() {

@@ -597,8 +597,18 @@ const deleteAssignment = asyncHandler(async (req, res) => {
   });
 });
 
+const getRootAssignments = asyncHandler(async (req, res, next) => {
+  const { canonicalRole } = require('../middleware/rbac');
+  const canon = canonicalRole(req.user.role);
+  if (canon === 'student' || canon === 'parent') {
+    return getStudentAssignments(req, res, next);
+  }
+  return getFacultyAssignments(req, res, next);
+});
+
 module.exports = {
   createAssignment,
+  getRootAssignments,
   getFacultyAssignments,
   getStudentAssignments,
   getAssignmentSubmissions,

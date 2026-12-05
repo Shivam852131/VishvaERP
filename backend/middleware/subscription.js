@@ -1,10 +1,11 @@
 const Subscription = require('../models/Subscription');
 const College = require('../models/College');
+const { isCollegeAdmin } = require('./rbac');
 
 const requireSubscription = async (req, res, next) => {
   // Only college administrators are subscription-gated. Every other role
-  // (including superadmin) passes straight through.
-  if (!req.user || req.user.role !== 'collegeAdmin') {
+  // (including super_admin / superadmin) passes straight through.
+  if (!req.user || !isCollegeAdmin(req.user)) {
     return next();
   }
 

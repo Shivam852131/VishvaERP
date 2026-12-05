@@ -35,4 +35,11 @@ const collegeSchema = new mongoose.Schema({
   },
 }, { timestamps: true });
 
+collegeSchema.add({
+  settings: {
+    allowCoTeaching: { type: Boolean, default: true },
+    attendanceCorrectionWindowDays: { type: Number, default: 0 },
+  },
+});
+
 module.exports = mongoose.model('College', collegeSchema);

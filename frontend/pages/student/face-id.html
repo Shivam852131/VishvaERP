@@ -600,8 +600,10 @@
     consecutiveNoFace: 0,
   };
 
-  const API_BASE = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1'
-    ? '/api' : 'https://vishvaerp.onrender.com/api';
+  const BACKEND_ORIGIN = window.__VISHVA_BACKEND_ORIGIN__
+    || document.querySelector('meta[name="vishva-backend-origin"]')?.getAttribute('content')
+    || ((window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') ? '' : 'https://vishvaerp.onrender.com');
+  const API_BASE = `${String(BACKEND_ORIGIN || '').replace(/\/$/, '')}/api`;
 
   function getToken() {
     return localStorage.getItem('erp_token') || localStorage.getItem('token');

@@ -10,6 +10,7 @@ const {
   updateBook,
   deleteBook,
   issueBook,
+  adminIssueBook,
   reserveBook,
   renewBook,
   returnBook,
@@ -44,6 +45,7 @@ router.route('/books/:id')
 
 // Issue & Circulation Lifecycle
 router.post('/issue', authorize('collegeAdmin', 'superadmin', 'faculty', 'student'), issueBook);
+router.post('/admin-issue', authorize('collegeAdmin', 'superadmin', 'faculty'), adminIssueBook);
 router.post('/books/:id/issue', authorize('collegeAdmin', 'superadmin', 'faculty', 'student'), issueBook);
 
 router.post('/reserve', authorize('collegeAdmin', 'superadmin', 'faculty', 'student'), reserveBook);
@@ -64,6 +66,8 @@ router.post('/scan-overdue', authorize('collegeAdmin', 'superadmin'), scanOverdu
 
 // Circulation Records & Reports
 router.get('/issues', authorize('collegeAdmin', 'superadmin', 'faculty'), getIssueRecords);
+router.get('/all-issues', authorize('collegeAdmin', 'superadmin', 'faculty'), getIssueRecords);
+router.get('/my-issues', getMyIssues);
 // Available to every role (the student dashboard shows catalogue and personal
 // loan counters). Institution-wide fine revenue is stripped from the response
 // for non-administrators inside the controller.

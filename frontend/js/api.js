@@ -8,10 +8,27 @@
  * - Pre-flight token expiration validation
  */
 
-const BACKEND_ORIGIN = window.location.hostname.endsWith('vercel.app')
-  ? 'https://vishvaerp.onrender.com'
-  : '';
+function resolveBackendOrigin() {
+  if (typeof window !== 'undefined' && window.__VISHVA_BACKEND_ORIGIN__) {
+    return String(window.__VISHVA_BACKEND_ORIGIN__).replace(/\/$/, '');
+  }
+  const metaOrigin = typeof document !== 'undefined'
+    ? document.querySelector('meta[name="vishva-backend-origin"]')?.getAttribute('content')
+    : '';
+  if (metaOrigin) return String(metaOrigin).replace(/\/$/, '');
+  if (typeof window !== 'undefined' && window.location?.hostname?.endsWith('vercel.app')) {
+    return 'https://vishvaerp.onrender.com';
+  }
+  return '';
+}
+
+const BACKEND_ORIGIN = resolveBackendOrigin();
 const API_URL = BACKEND_ORIGIN ? `${BACKEND_ORIGIN}/api` : '/api';
+if (typeof window !== 'undefined') {
+  window.resolveBackendOrigin = resolveBackendOrigin;
+  window.BACKEND_ORIGIN = BACKEND_ORIGIN;
+  window.API_URL = API_URL;
+}
 
 /* ─── HTML ESCAPING UTILITY (DOM XSS DEFENSE) ─── */
 function escapeHTML(value) {
@@ -149,7 +166,7 @@ const api = {
 
   async request(endpoint, options = {}, isRetry = false) {
     const isFormData = typeof FormData !== 'undefined' && options.body instanceof FormData;
-    const headers = { ...options.headers };
+    const headers = { 'X-Client-Dialect': 'website', ...options.headers };
     if (!isFormData && !headers['Content-Type']) headers['Content-Type'] = 'application/json';
 
     let token = this.getToken();
@@ -204,8 +221,21 @@ const api = {
   get(endpoint, options = {}) { return this.request(endpoint, { ...options, method: 'GET' }); },
   post(endpoint, body, options = {}) { return this.request(endpoint, { ...options, method: 'POST', body: body !== undefined ? JSON.stringify(body) : undefined }); },
   put(endpoint, body, options = {}) { return this.request(endpoint, { ...options, method: 'PUT', body: body !== undefined ? JSON.stringify(body) : undefined }); },
-  delete(endpoint, options = {}) { return this.request(endpoint, { ...options, method: 'DELETE' }); }
+  delete(endpoint, options = {}) { return this.request(endpoint, { ...options, method: 'DELETE' }); },
+  async openProtectedDownload(endpoint, options = {}) {
+    const raw = String(endpoint || '');
+    const apiPath = raw.startsWith('/api/') || raw === '/api' ? raw : `/api${raw.startsWith('/') ? '' : '/'}${raw}`;
+    const basePathOnly = apiPath.split('?')[0];
+    const ticketRes = await this.post('/v1/auth/download-ticket', { path: basePathOnly });
+    const ticket = ticketRes && ticketRes.ticket;
+    if (!ticket) throw new Error('Unable to issue protected download ticket');
+    const sep = apiPath.includes('?') ? '&' : '?';
+    const url = `${BACKEND_ORIGIN}${apiPath}${sep}ticket=${encodeURIComponent(ticket)}`;
+    window.open(url, options.target || '_blank', 'noopener,noreferrer');
+    return url;
+  }
 };
+if (typeof window !== 'undefined') window.api = api;
 
 /* ─── MULTI-TAB SESSION SYNCHRONIZATION ─── */
 window.addEventListener('storage', (event) => {

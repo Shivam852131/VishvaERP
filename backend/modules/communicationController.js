@@ -3,11 +3,12 @@ const { Message } = require('../models/Communication');
 const User = require('../models/User');
 const { emitDirectMessage } = require('../utils/realtime');
 const { logAudit } = require('../services/auditService');
+const { isSuperAdmin } = require('../middleware/rbac');
 
 const getContactUsers = asyncHandler(async (req, res) => {
   const query = { _id: { $ne: req.user._id }, isActive: true };
 
-  if (req.user.role !== 'superadmin') {
+  if (!isSuperAdmin(req.user)) {
     let collegeId = req.user.collegeId;
     if (!collegeId && req.user.role === 'parent' && req.user.children?.length) {
       const child = await User.findById(req.user.children[0]).select('collegeId');
@@ -95,7 +96,7 @@ const sendMessage = asyncHandler(async (req, res) => {
     return res.status(404).json({ success: false, message: 'Receiver not found' });
   }
 
-  if (req.user.role !== 'superadmin' && String(receiver.collegeId) !== String(req.user.collegeId)) {
+  if (!isSuperAdmin(req.user) && String(receiver.collegeId) !== String(req.user.collegeId)) {
     return res.status(403).json({ success: false, message: 'Cannot message users outside your college' });
   }
 

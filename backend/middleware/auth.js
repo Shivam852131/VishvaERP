@@ -1,44 +1,93 @@
-const { verifyToken } = require('../config/jwt');
+const { verifyToken, verifyDownloadTicket } = require('../config/jwt');
 const User = require('../models/User');
+const { canonicalRole, isSuperAdmin, isCollegeAdmin } = require('./rbac');
+
+/**
+ * Resolve and validate an authenticated user from a Bearer JWT.
+ * Shared by HTTP `protect` middleware and Socket.IO handshake auth.
+ */
+const userFromToken = async (token) => {
+  if (!token) return null;
+  const decoded = verifyToken(token);
+  const userId = decoded.sub || decoded.id;
+  if (!userId) return null;
+
+  const user = await User.findById(userId).select('-password -passwordHash');
+  if (!user) return null;
+
+  if (user.isActive === false || (user.status && user.status !== 'active')) {
+    const err = new Error('Account has been deactivated or suspended');
+    err.statusCode = 403;
+    throw err;
+  }
+
+  const jwtVersion = Number(decoded.tokenVersion) || 0;
+  const dbVersion = Number(user.tokenVersion) || 0;
+  if (decoded.tokenVersion !== undefined && jwtVersion !== dbVersion) {
+    const err = new Error('Session expired or invalidated. Please log in again.');
+    err.statusCode = 401;
+    throw err;
+  }
+
+  return user;
+};
 
 const protect = async (req, res, next) => {
   try {
     let token;
+    let ticketClaims = null;
 
-    if (req.headers.authorization && req.headers.authorization.startsWith('Bearer')) {
+    if (req.headers.authorization && req.headers.authorization.startsWith('Bearer ')) {
       token = req.headers.authorization.split(' ')[1];
-    } else if (req.cookies && req.cookies.token) {
-      token = req.cookies.token;
-    } else if (req.method === 'GET' && req.query && req.query.token) {
-      // Allow query tokens strictly for GET requests (such as CSV exports / PDF downloads via window.open)
+    } else if (req.method === 'GET' && req.query && req.query.ticket) {
+      // SEC-05: purpose-bound, short-lived download ticket replaces session JWT in query strings
+      ticketClaims = verifyDownloadTicket(req.query.ticket, req.originalUrl || req.path);
+    } else if (
+      process.env.ALLOW_LEGACY_QUERY_TOKEN === 'true'
+      && req.method === 'GET'
+      && req.query
+      && req.query.token
+    ) {
+      // Optional explicit transition grace window only (disabled by default)
       token = req.query.token;
     }
 
-    if (!token) {
+    let user = null;
+    if (token) {
+      user = await userFromToken(token);
+    } else if (ticketClaims) {
+      user = await User.findById(ticketClaims.sub).select('-password -passwordHash');
+      if (user && (user.isActive === false || (user.status && user.status !== 'active'))) {
+        return res.status(403).json({ success: false, message: 'Account has been deactivated or suspended' });
+      }
+      if (
+        user
+        && ticketClaims.collegeId
+        && user.collegeId
+        && String(user.collegeId) !== String(ticketClaims.collegeId)
+      ) {
+        return res.status(403).json({ success: false, message: 'Download ticket tenant mismatch' });
+      }
+    } else {
       return res.status(401).json({ success: false, message: 'Not authorized, no token' });
     }
-
-    const decoded = verifyToken(token);
-    const user = await User.findById(decoded.id).select('-password');
 
     if (!user) {
       return res.status(401).json({ success: false, message: 'User not found' });
     }
 
-    if (!user.isActive) {
-      return res.status(401).json({ success: false, message: 'Account is deactivated' });
-    }
-
-    // Check token revocation / session invalidation
-    if (decoded.tokenVersion !== undefined && user.tokenVersion !== undefined && decoded.tokenVersion !== user.tokenVersion) {
-      return res.status(401).json({ success: false, message: 'Session expired or invalidated. Please log in again.' });
-    }
-
     req.user = user;
+    req.token = token || null;
+    req.canonicalRole = canonicalRole(user.role);
+    req.isSuperAdmin = isSuperAdmin(user);
+    req.isCollegeAdmin = isCollegeAdmin(user);
+    req.userCollegeId = user.collegeId || null;
     next();
   } catch (error) {
-    return res.status(401).json({ success: false, message: 'Not authorized, token failed' });
+    const status = error?.statusCode === 403 ? 403 : 401;
+    const message = error?.statusCode === 403 ? error.message : 'Not authorized, token failed';
+    return res.status(status).json({ success: false, message });
   }
 };
 
-module.exports = { protect };
+module.exports = { protect, userFromToken };

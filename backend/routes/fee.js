@@ -35,7 +35,7 @@ router.post('/structures/assign', authorize('collegeAdmin'), assignFeeStructure)
 
 router.route('/')
   .post(authorize('collegeAdmin'), createFee)
-  .get(getFees);
+  .get(authorize('superadmin', 'collegeAdmin', 'accountant', 'student', 'parent'), getFees);
 
 // Institution-wide revenue totals / collection rate - staff only.
 router.get('/summary', authorize('collegeAdmin', 'superadmin'), getFeeSummary);
@@ -43,10 +43,13 @@ router.get('/analytics', authorize('collegeAdmin', 'superadmin'), getFeeAnalytic
 
 router.post('/bulk', authorize('collegeAdmin'), createBulkFees);
 router.get('/assignable-students', authorize('collegeAdmin'), getAssignableStudents);
-router.get('/installments', getInstallments);
+router.get('/installments', authorize('superadmin', 'collegeAdmin', 'accountant', 'student', 'parent'), getInstallments);
 
 router.post('/late-fees/apply', authorize('collegeAdmin'), applyLateFees);
 router.get('/export', authorize('collegeAdmin', 'superadmin'), exportFeesCSV);
+
+// Mount Android static fee/receipt/refund/settlement routes BEFORE /:id catch-all
+router.use('/', require('./paymentsAndroid').feesAndroidRouter);
 
 router.get('/:id', getFeeById);
 router.get('/:id/receipt', downloadFeeReceipt);

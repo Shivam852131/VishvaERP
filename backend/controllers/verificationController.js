@@ -3,6 +3,8 @@ const verifyService = require('../services/twilioVerifyService');
 const User = require('../models/User');
 const { generateToken, generateRefreshToken } = require('../config/jwt');
 const { logAudit } = require('../services/auditService');
+const { isCollegeAdmin } = require('../middleware/rbac');
+const { hasActiveCollegeAccess } = require('../services/subscriptionService');
 
 // Roles that may ever be provisioned through a public verification flow.
 // Without this allow-list any anonymous caller could self-register as
@@ -76,7 +78,7 @@ const verifyAndLogin = asyncHandler(async (req, res) => {
     });
   }
 
-  if (!user.isActive) {
+  if (user.isActive === false || (user.status && user.status !== 'active')) {
     return res.status(401).json({ success: false, message: 'Account has been deactivated' });
   }
 
@@ -93,8 +95,7 @@ const verifyAndLogin = asyncHandler(async (req, res) => {
   const refreshToken = generateRefreshToken({ id: user._id, role: user.role, collegeId: user.collegeId, tokenVersion: user.tokenVersion || 0 });
 
   let subscriptionActive = null;
-  if (user.role === 'collegeAdmin' && user.collegeId) {
-    const { hasActiveCollegeAccess } = require('../services/subscriptionService');
+  if (isCollegeAdmin(user) && user.collegeId) {
     subscriptionActive = await hasActiveCollegeAccess(user.collegeId);
   }
 

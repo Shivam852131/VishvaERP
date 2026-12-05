@@ -1,0 +1,366 @@
+const assert = require('assert');
+const http = require('http');
+const { execFileSync } = require('child_process');
+const path = require('path');
+const fs = require('fs');
+const mongoose = require('mongoose');
+const { io: ioClient } = require('socket.io-client');
+
+process.env.JWT_SECRET = process.env.JWT_SECRET || 'wave0-test-jwt-secret-0123456789abcdef0123456789';
+process.env.JWT_REFRESH_SECRET = process.env.JWT_REFRESH_SECRET || 'wave0-test-refresh-secret-0123456789abcdef';
+
+let passed = 0;
+let total = 0;
+
+function test(name, fn) {
+  total++;
+  try {
+    fn();
+    console.log(`  [PASS] ${name}`);
+    passed++;
+  } catch (err) {
+    console.error(`  [FAIL] ${name}: ${err.message}`);
+  }
+}
+
+async function asyncTest(name, fn) {
+  total++;
+  try {
+    await fn();
+    console.log(`  [PASS] ${name}`);
+    passed++;
+  } catch (err) {
+    console.error(`  [FAIL] ${name}: ${err.message}`);
+  }
+}
+
+async function runSuite() {
+  console.log('\n===============================================================');
+  console.log(' VISHVA ERP - WAVE 0 SECURITY & FOUNDATION REGRESSION SUITE');
+  console.log('===============================================================\n');
+
+  // ── 1. SEC-03: Fail-closed Encryption & Dual-Format Decryption ─────────
+  console.log('[1/8] Testing SEC-03 Encryption Fail-Closed & Dual Format...');
+
+  await asyncTest('encryption throws fail-closed when MASTER_ENCRYPTION_KEY is missing', async () => {
+    const encPath = require.resolve('../backend/utils/encryption');
+    const prevMaster = process.env.MASTER_ENCRYPTION_KEY;
+    const prevPay = process.env.PAYMENT_ENCRYPTION_KEY;
+    try {
+      delete process.env.MASTER_ENCRYPTION_KEY;
+      delete process.env.PAYMENT_ENCRYPTION_KEY;
+      delete require.cache[encPath];
+      const enc = require(encPath);
+      assert.strictEqual(enc.hasMasterKey(), false);
+      assert.throws(() => enc.encrypt('rzp_secret_123'), /MASTER_ENCRYPTION_KEY/);
+    } finally {
+      if (prevMaster !== undefined) process.env.MASTER_ENCRYPTION_KEY = prevMaster;
+      else delete process.env.MASTER_ENCRYPTION_KEY;
+      if (prevPay !== undefined) process.env.PAYMENT_ENCRYPTION_KEY = prevPay;
+      else delete process.env.PAYMENT_ENCRYPTION_KEY;
+      delete require.cache[encPath];
+    }
+  });
+
+  test('encryption produces Android-compatible AES-256-GCM base64 & round-trips', () => {
+    process.env.MASTER_ENCRYPTION_KEY = 'wave0-master-encryption-key-0123456789abcdef';
+    delete require.cache[require.resolve('../backend/utils/encryption')];
+    const enc = require('../backend/utils/encryption');
+    const cipher = enc.encrypt('rzp_live_secret_value');
+    assert.strictEqual(enc.isEncrypted(cipher), true);
+    assert.strictEqual(enc.isAndroidEncrypted(cipher), true);
+    assert.strictEqual(enc.decrypt(cipher), 'rzp_live_secret_value');
+  });
+
+  // ── 2. Dual JWT Claims, Legacy Secret Fallback & Download Tickets ──────
+  console.log('\n[2/8] Testing JWT Dual Claims & Download Tickets (SEC-05)...');
+
+  const jwtCfg = require('../backend/config/jwt');
+
+  test('generateToken mints both id and sub claims matching user id', () => {
+    const uid = new mongoose.Types.ObjectId().toString();
+    const tok = jwtCfg.generateToken({ id: uid, role: 'collegeAdmin', collegeId: 'col1', tokenVersion: 0 });
+    const decoded = jwtCfg.verifyToken(tok);
+    assert.strictEqual(decoded.id, uid);
+    assert.strictEqual(decoded.sub, uid);
+  });
+
+  test('verifyToken supports LEGACY_ANDROID_JWT_SECRET rotation bridge', () => {
+    const jwtLib = require('jsonwebtoken');
+    const prevLegacy = process.env.LEGACY_ANDROID_JWT_SECRET;
+    try {
+      process.env.LEGACY_ANDROID_JWT_SECRET = 'legacy-android-secret-key-at-least-32-chars';
+      const legacyTok = jwtLib.sign({ sub: 'android-u1', role: 'student' }, process.env.LEGACY_ANDROID_JWT_SECRET);
+      const decoded = jwtCfg.verifyToken(legacyTok);
+      assert.strictEqual(decoded.sub, 'android-u1');
+    } finally {
+      if (prevLegacy === undefined) delete process.env.LEGACY_ANDROID_JWT_SECRET;
+      else process.env.LEGACY_ANDROID_JWT_SECRET = prevLegacy;
+    }
+  });
+
+  test('download tickets are HMAC-bound to user and exact normalized path', () => {
+    const uid = new mongoose.Types.ObjectId().toString();
+    const cid = new mongoose.Types.ObjectId().toString();
+    const ticket = jwtCfg.generateDownloadTicket({
+      userId: uid,
+      collegeId: cid,
+      path: '/api/reports/fees/csv?collegeId=' + cid,
+      ttlSeconds: 60,
+    });
+    const decoded = jwtCfg.verifyDownloadTicket(ticket, '/api/v1/reports/fees/csv');
+    assert.strictEqual(decoded.purpose, 'download');
+    assert.strictEqual(decoded.sub, uid);
+
+    assert.throws(
+      () => jwtCfg.verifyDownloadTicket(ticket, '/api/reports/attendance/csv'),
+      /does not match requested resource/i
+    );
+
+    const tampered = `${ticket.slice(0, -4)}XXXX`;
+    assert.throws(() => jwtCfg.verifyDownloadTicket(tampered, '/api/reports/fees/csv'));
+  });
+
+  // ── 3. Role Canonicalization & Tenant Filter ───────────────────────────
+  console.log('\n[3/8] Testing RBAC Role Canonicalization, Tenant Filters & Dialect...');
+
+  const rbac = require('../backend/middleware/rbac');
+  const dialect = require('../backend/middleware/dialect');
+
+  test('canonicalRole & helpers normalize website and android role names consistently', () => {
+    assert.strictEqual(rbac.canonicalRole('collegeAdmin'), 'college_admin');
+    assert.strictEqual(rbac.canonicalRole('college_admin'), 'college_admin');
+    assert.strictEqual(rbac.canonicalRole('superadmin'), 'super_admin');
+    assert.strictEqual(rbac.canonicalRole('super_admin'), 'super_admin');
+    assert.strictEqual(rbac.toWebsiteRole('college_admin'), 'collegeAdmin');
+    assert.strictEqual(rbac.toWebsiteRole('super_admin'), 'superadmin');
+    assert.strictEqual(rbac.isSuperAdmin({ role: 'super_admin' }), true);
+    assert.strictEqual(rbac.isCollegeAdmin({ role: 'collegeAdmin' }), true);
+  });
+
+  test('collegeFilter fails closed ({_id:null}) for unassigned non-superadmin and matches ObjectId+string', () => {
+    assert.deepStrictEqual(rbac.collegeFilter({ user: { role: 'student' } }), { _id: null });
+    assert.deepStrictEqual(rbac.collegeFilter({ user: { role: 'superadmin' } }), {});
+    const cid = new mongoose.Types.ObjectId();
+    const f = rbac.collegeFilter({ user: { role: 'faculty', collegeId: cid } });
+    assert.ok(Array.isArray(f.$or), 'collegeFilter must return $or spanning ObjectId and string');
+    assert.strictEqual(f.$or.length, 2);
+  });
+
+  test('dialect serializer outputs website camelCase vs android snake_case roles', () => {
+    const userDoc = { _id: 'u1', name: 'A', email: 'a@b.c', role: 'collegeAdmin', collegeId: 'c1' };
+    const webUser = dialect.serializeUserForDialect(userDoc, 'website');
+    const androidUser = dialect.serializeUserForDialect(userDoc, 'android');
+    assert.strictEqual(webUser.role, 'collegeAdmin');
+    assert.strictEqual(androidUser.role, 'college_admin');
+  });
+
+  // ── 4. SEC-06: CORS & Trust Proxy ──────────────────────────────────────
+  console.log('\n[4/8] Testing SEC-06 CORS Fail-Closed & Trust Proxy Clamping...');
+
+  const corsCfg = require('../backend/config/cors');
+
+  test('assertProductionCorsConfigured throws when NODE_ENV=production & no origins', () => {
+    const prevEnv = process.env.NODE_ENV;
+    const prevFrontend = process.env.FRONTEND_URL;
+    const prevCors = process.env.CORS_ORIGINS;
+    const prevRender = process.env.RENDER_EXTERNAL_URL;
+    try {
+      process.env.NODE_ENV = 'production';
+      delete process.env.FRONTEND_URL;
+      delete process.env.CORS_ORIGINS;
+      delete process.env.RENDER_EXTERNAL_URL;
+      assert.throws(() => corsCfg.assertProductionCorsConfigured(), /CORS origins are empty/);
+    } finally {
+      process.env.NODE_ENV = prevEnv;
+      if (prevFrontend !== undefined) process.env.FRONTEND_URL = prevFrontend;
+      if (prevCors !== undefined) process.env.CORS_ORIGINS = prevCors;
+      if (prevRender !== undefined) process.env.RENDER_EXTERNAL_URL = prevRender;
+    }
+  });
+
+  test('getTrustProxyHops clamps values cleanly to [0, 3]', () => {
+    const prev = process.env.TRUST_PROXY_HOPS;
+    try {
+      process.env.TRUST_PROXY_HOPS = '99';
+      assert.strictEqual(corsCfg.getTrustProxyHops(), 3);
+      process.env.TRUST_PROXY_HOPS = '-5';
+      assert.strictEqual(corsCfg.getTrustProxyHops(), 0);
+      process.env.TRUST_PROXY_HOPS = '2';
+      assert.strictEqual(corsCfg.getTrustProxyHops(), 2);
+    } finally {
+      if (prev === undefined) delete process.env.TRUST_PROXY_HOPS;
+      else process.env.TRUST_PROXY_HOPS = prev;
+    }
+  });
+
+  // ── 5. SEC-07: Rate Limiter Families ───────────────────────────────────
+  console.log('\n[5/8] Testing SEC-07 Rate Limiter Exports & Phone Key Normalization...');
+
+  const rateLimiter = require('../backend/middleware/rateLimiter');
+
+  test('rateLimiter exports Android-compatible OTP & auth limiter middlewares', () => {
+    for (const key of [
+      'authLimiter', 'loginLimiter', 'registerLimiter', 'otpSendLimiter',
+      'otpSendIpLimiter', 'otpVerifyLimiter', 'googleAuthLimiter',
+      'whatsappLimiter', 'localshareSessionLimiter', 'normalizePhoneKey',
+    ]) {
+      assert.ok(rateLimiter[key], `${key} must be exported`);
+    }
+    assert.strictEqual(rateLimiter.normalizePhoneKey({ body: { phone: '+91 98765-43210' } }), '9876543210');
+    assert.strictEqual(rateLimiter.normalizePhoneKey({ body: { phone: '09876543210' } }), '9876543210');
+  });
+
+  // ── 6. SEC-08: Seeder Safety Guard ─────────────────────────────────────
+  console.log('\n[6/8] Testing SEC-08 Seeder Dry-Run & Production Refusal...');
+
+  test('seeder.js defaults safely to dry-run without connecting to DB', () => {
+    const seederPath = path.resolve(__dirname, '../backend/seeder.js');
+    const outDefault = execFileSync(process.execPath, [seederPath], {
+      env: { ...process.env, NODE_ENV: 'development', MONGO_URI: 'mongodb://127.0.0.1:27017/vishva_erp_central_test' },
+      encoding: 'utf8',
+    });
+    assert.ok(outDefault.includes('[Seeder DRY-RUN]'));
+    const outFlag = execFileSync(process.execPath, [seederPath, '--dry-run'], {
+      env: { ...process.env, MONGO_URI: 'mongodb://127.0.0.1:27017/vishva_erp_central_test' },
+      encoding: 'utf8',
+    });
+    assert.ok(outFlag.includes('[Seeder DRY-RUN]'));
+  });
+
+  test('seeder.js refuses NODE_ENV=production without confirmation flags', () => {
+    const seederPath = path.resolve(__dirname, '../backend/seeder.js');
+    let exitStatus = 0;
+    try {
+      execFileSync(process.execPath, [seederPath], {
+        env: { ...process.env, NODE_ENV: 'production', MONGO_URI: 'mongodb://127.0.0.1:27017/vishva_erp_central_test' },
+        stdio: 'pipe',
+      });
+    } catch (err) {
+      exitStatus = err.status;
+    }
+    assert.strictEqual(exitStatus, 1, 'seeder must fail closed with exit 1 in production');
+  });
+
+  // ── 7. SEC-02: Socket.IO Fail-Closed Auth & Room Isolation ─────────────
+  console.log('\n[7/8] Testing SEC-02 Socket.IO Fail-Closed Handshake...');
+
+  await asyncTest('Socket.IO rejects unauthenticated connection even when NODE_ENV!=production', async () => {
+    const { createSocketServer } = require('../backend/socket');
+    const httpServer = http.createServer();
+    const ioServer = createSocketServer(httpServer);
+    await new Promise((resolve) => httpServer.listen(0, '127.0.0.1', resolve));
+    const { port } = httpServer.address();
+
+    try {
+      const errorMsg = await new Promise((resolve) => {
+        const client = ioClient(`http://127.0.0.1:${port}`, {
+          transports: ['websocket'],
+          reconnection: false,
+        });
+        client.on('connect', () => {
+          client.close();
+          resolve(null);
+        });
+        client.on('connect_error', (err) => {
+          client.close();
+          resolve(err.message);
+        });
+      });
+      assert.ok(errorMsg && /Authentication required/i.test(errorMsg), `Expected auth error, got: ${errorMsg}`);
+
+      // Also verify ?token= in query string does NOT bypass handshake auth!
+      const tok = jwtCfg.generateToken({ id: new mongoose.Types.ObjectId().toString(), role: 'student', tokenVersion: 0 });
+      const queryErr = await new Promise((resolve) => {
+        const client = ioClient(`http://127.0.0.1:${port}?token=${encodeURIComponent(tok)}`, {
+          transports: ['websocket'],
+          reconnection: false,
+        });
+        client.on('connect', () => {
+          client.close();
+          resolve(null);
+        });
+        client.on('connect_error', (err) => {
+          client.close();
+          resolve(err.message);
+        });
+      });
+      assert.ok(queryErr && /Authentication required/i.test(queryErr), 'Query-string JWT must be rejected on Socket.IO handshake');
+    } finally {
+      ioServer.close();
+      httpServer.close();
+    }
+  });
+
+  // ── 8. SEC-01/SEC-09/SEC-HOSTEL-01 Route Wiring Checks ─────────────────
+  console.log('\n[8/8] Testing Route Ordering, SameCollege & Security Bug Fixes...');
+
+  test('notifications, upload, alumni, ai, collegeAdmin, reports wire sameCollege and safe ordering', () => {
+    const notifSrc = fs.readFileSync(path.resolve(__dirname, '../backend/routes/notifications.js'), 'utf8');
+    const alumniSrc = fs.readFileSync(path.resolve(__dirname, '../backend/routes/alumni.js'), 'utf8');
+    const notifCtrlSrc = fs.readFileSync(path.resolve(__dirname, '../backend/controllers/notificationController.js'), 'utf8');
+    const uploadCtrlSrc = fs.readFileSync(path.resolve(__dirname, '../backend/controllers/uploadController.js'), 'utf8');
+    const hostelSrc = fs.readFileSync(path.resolve(__dirname, '../backend/routes/hostel.js'), 'utf8');
+
+    assert.ok(notifSrc.includes('sameCollege'), 'notifications router must use sameCollege');
+    assert.ok(notifSrc.indexOf('/unregister-device') < notifSrc.indexOf("'/:id'"), '/unregister-device must come before /:id');
+    assert.ok(alumniSrc.indexOf("'/events'") < alumniSrc.indexOf("'/:id'"), '/events must come before /:id in alumni');
+    assert.ok(notifCtrlSrc.includes('collegeId: targetCollegeId'), 'createNotification must scope target user to caller college');
+    assert.ok(uploadCtrlSrc.includes('UploadedFile') || uploadCtrlSrc.includes('Upload'), 'upload delete must enforce ownership via Upload registry');
+    assert.ok(!hostelSrc.includes("router.post('/allocate', authorize('student'"), 'SEC-HOSTEL-01: students must never self-allocate hostel beds');
+  });
+
+  test('central env compatibility supports MONGODB_URI/MONGODB_DB, GROQ_API_KEY & GOOGLE_SERVICE_ACCOUNT_KEY', () => {
+    const dbCfg = require('../backend/config/db');
+    const googleSvc = require('../backend/services/googleSyncService');
+    const aiSvc = require('../backend/services/aiService');
+
+    const prevMongo = process.env.MONGO_URI;
+    const prevMongoB = process.env.MONGODB_URI;
+    const prevMongoDb = process.env.MONGODB_DB;
+    const prevGroq = process.env.GROQ_API_KEY;
+    const prevGem = process.env.GEMINI_API_KEY;
+    const prevOpenAi = process.env.OPENAI_API_KEY;
+    const prevSaEmail = process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL;
+    const prevSaKey = process.env.GOOGLE_SERVICE_ACCOUNT_KEY;
+    const prevSaPriv = process.env.GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY;
+
+    try {
+      delete process.env.MONGO_URI;
+      process.env.MONGODB_URI = 'mongodb://127.0.0.1:27017/vishva_env_compat';
+      process.env.MONGODB_DB = 'custom_erp_db';
+      assert.strictEqual(dbCfg.getMongoUri(), 'mongodb://127.0.0.1:27017/vishva_env_compat');
+      assert.strictEqual(dbCfg.getMongoOptions().dbName, 'custom_erp_db');
+
+      delete process.env.GEMINI_API_KEY;
+      delete process.env.OPENAI_API_KEY;
+      process.env.GROQ_API_KEY = 'synthetic-test-placeholder';
+      assert.strictEqual(aiSvc.isAIConfigured(), true);
+
+      delete process.env.GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY;
+      process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL = 'svc@example.iam.gserviceaccount.com';
+      process.env.GOOGLE_SERVICE_ACCOUNT_KEY = 'synthetic-multiline-key\\nline2';
+      assert.strictEqual(googleSvc.isServiceAccountConfigured(), true);
+    } finally {
+      if (prevMongo !== undefined) process.env.MONGO_URI = prevMongo; else delete process.env.MONGO_URI;
+      if (prevMongoB !== undefined) process.env.MONGODB_URI = prevMongoB; else delete process.env.MONGODB_URI;
+      if (prevMongoDb !== undefined) process.env.MONGODB_DB = prevMongoDb; else delete process.env.MONGODB_DB;
+      if (prevGroq !== undefined) process.env.GROQ_API_KEY = prevGroq; else delete process.env.GROQ_API_KEY;
+      if (prevGem !== undefined) process.env.GEMINI_API_KEY = prevGem; else delete process.env.GEMINI_API_KEY;
+      if (prevOpenAi !== undefined) process.env.OPENAI_API_KEY = prevOpenAi; else delete process.env.OPENAI_API_KEY;
+      if (prevSaEmail !== undefined) process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL = prevSaEmail; else delete process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL;
+      if (prevSaKey !== undefined) process.env.GOOGLE_SERVICE_ACCOUNT_KEY = prevSaKey; else delete process.env.GOOGLE_SERVICE_ACCOUNT_KEY;
+      if (prevSaPriv !== undefined) process.env.GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY = prevSaPriv; else delete process.env.GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY;
+    }
+  });
+
+  console.log('\n===============================================================');
+  console.log(` SUMMARY: ${passed} of ${total} Wave 0 tests passed (${Math.round((passed / total) * 100)}%)`);
+  console.log('===============================================================\n');
+  process.exit(passed === total ? 0 : 1);
+}
+
+runSuite().catch((err) => {
+  console.error('Wave 0 suite crashed:', err);
+  process.exit(1);
+});

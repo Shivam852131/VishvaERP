@@ -9,7 +9,7 @@ router.use(protect, sameCollege, requireSubscription);
 
 router.route('/')
   .post(submitFeedback)
-  .get(getFeedback);
+  .get(authorize('superadmin', 'collegeAdmin', 'faculty', 'student', 'parent'), getFeedback);
 
 router.get('/stats', authorize('collegeAdmin', 'superadmin', 'faculty'), getFeedbackStats);
 router.get('/my', getMyFeedback);

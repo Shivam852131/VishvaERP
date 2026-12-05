@@ -21,4 +21,16 @@ courseSchema.post('save', async function (doc) {
   } catch {}
 });
 
+courseSchema.add({
+  programId: { type: mongoose.Schema.Types.ObjectId, ref: 'Program', default: null },
+  branchId: { type: mongoose.Schema.Types.ObjectId, ref: 'Branch', default: null },
+  year: { type: Number, default: null },
+  semester: { type: Number, default: null },
+  credits: { type: Number, default: 3 },
+  subjectType: { type: String, enum: ['theory', 'practical', 'lab', 'elective'], default: 'theory' },
+  facultyId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+  sessionIds: [{ type: mongoose.Schema.Types.ObjectId, ref: 'AcademicSession' }],
+  active: { type: Boolean, default: true },
+});
+
 module.exports = mongoose.model('Course', courseSchema);

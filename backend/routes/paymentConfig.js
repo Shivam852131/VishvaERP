@@ -123,12 +123,12 @@ router.post('/', authorize('collegeAdmin', 'superadmin'), async (req, res) => {
 });
 
 // @desc    Test Razorpay Gateway Credentials
-// @route   POST /api/payment-config/test
+// @route   POST /api/payment-config/test & /api/payment-config/verify
 // @access  Private (CollegeAdmin, SuperAdmin)
-router.post('/test', authorize('collegeAdmin', 'superadmin'), async (req, res) => {
+async function handleVerifyPaymentConfig(req, res) {
   try {
     const collegeId = resolveCollegeId(req);
-    const { keyId, keySecret } = req.body;
+    const { keyId, keySecret } = req.body || {};
 
     let testKeyId = keyId;
     let testKeySecret = keySecret;
@@ -145,13 +145,29 @@ router.post('/test', authorize('collegeAdmin', 'superadmin'), async (req, res) =
 
     const Razorpay = require('razorpay');
     const rzp = new Razorpay({ key_id: testKeyId, key_secret: testKeySecret });
-
-    // Validate credentials by fetching dummy orders list (count: 1)
     await rzp.orders.all({ count: 1 });
 
-    res.json({ success: true, message: 'Razorpay credentials verified successfully with gateway' });
+    res.json({ success: true, ok: true, message: 'Razorpay credentials verified successfully with gateway' });
   } catch (err) {
     res.status(400).json({ success: false, message: `Gateway verification failed: ${err.message || 'Invalid credentials'}` });
+  }
+}
+
+router.post('/test', authorize('collegeAdmin', 'superadmin'), handleVerifyPaymentConfig);
+router.post('/verify', authorize('collegeAdmin', 'superadmin'), handleVerifyPaymentConfig);
+
+router.post('/toggle', authorize('collegeAdmin', 'superadmin'), async (req, res) => {
+  try {
+    const targetCollegeId = resolveCollegeId(req);
+    const config = await PaymentConfig.findOne({ collegeId: targetCollegeId });
+    if (!config) return res.status(404).json({ success: false, message: 'No payment configuration found.' });
+    const { enabled } = req.body || {};
+    if (typeof enabled !== 'boolean') return res.status(400).json({ success: false, message: 'Boolean "enabled" is required.' });
+    config.status = enabled ? 'active' : 'inactive';
+    await config.save();
+    res.json({ success: true, ok: true, status: config.status });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
   }
 });
 

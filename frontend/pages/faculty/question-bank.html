@@ -109,7 +109,7 @@
   const API='/v1'; const API_ROOT=(typeof API_URL!=='undefined'?API_URL:'/api'); const EG=API+'/exam-generator'; const Q=API+'/quizzes';
   const $=s=>document.querySelector(s); const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const show=id=>document.getElementById(id).style.display='flex'; const hide=id=>document.getElementById(id).style.display='none'; window.hide=hide;
-  window.openTemplate=function(){ window.open(API_ROOT+'/v1/quizzes/import/template?token='+encodeURIComponent(api.getToken()),'_blank'); };
+  window.openTemplate=function(){ api.openProtectedDownload('/api/v1/quizzes/import/template').catch(function(e){ showToast(e.message||'Download failed','error'); }); };
   let cur=1,pages=1,subjects=[],taxonomy={boards:[],competitiveExams:[]};
 
   async function init(){ try{ const r=await api.request('/academics/subjects',{silent:true}); subjects=r.subjects||[]; const opts='<option value="">All Subjects</option>'+subjects.map(s=>`<option value="${s._id}">${esc(s.name)}</option>`).join(''); $('#fSubject').innerHTML=opts; $('#edSubject').innerHTML='<option value="">Select…</option>'+subjects.map(s=>`<option value="${s._id}">${esc(s.name)}</option>`).join(''); }catch(e){} try{ const t=await api.request(Q+'/taxonomy',{silent:true}); taxonomy=t.taxonomy||{boards:[]}; }catch(e){} loadStats(); load(1); }

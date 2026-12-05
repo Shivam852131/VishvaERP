@@ -5,6 +5,7 @@ const User = require('../models/User');
 const Attendance = require('../models/Attendance');
 const { emitDataChange } = require('../utils/realtime');
 const { logAudit } = require('../services/auditService');
+const { isStaffUser } = require('../middleware/rbac');
 
 const crypto = require('crypto');
 
@@ -527,7 +528,7 @@ const createOrVotePoll = asyncHandler(async (req, res) => {
   }
 
   // Faculty launches new poll
-  if (req.user.role === 'faculty' || req.user.role === 'collegeAdmin') {
+  if (isStaffUser(req.user)) {
     if (req.body.action === 'close') {
       if (session.activePoll) {
         session.activePoll.isOpen = false;

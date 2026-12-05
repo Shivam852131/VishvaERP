@@ -71,4 +71,12 @@ feeSchema.index({ dueDate: 1 });
 feeSchema.index({ collegeId: 1, department: 1, semester: 1 });
 feeSchema.index({ collegeId: 1, academicYear: 1 });
 
+feeSchema.add({
+  userId: { type: mongoose.Schema.Types.Mixed, default: null, index: true },
+  type: { type: String },
+  amountUnit: { type: String, enum: ['INR', 'paise'], default: 'INR' },
+  razorpayOrderId: { type: String },
+  receiptId: { type: mongoose.Schema.Types.Mixed },
+});
+
 module.exports = mongoose.model('Fee', feeSchema);

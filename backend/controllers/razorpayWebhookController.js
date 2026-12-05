@@ -2,8 +2,22 @@ const Fee = require('../models/Fee');
 const Payment = require('../models/Payment');
 const Subscription = require('../models/Subscription');
 const College = require('../models/College');
+const User = require('../models/User');
+const { Notification } = require('../models/Communication');
+const {
+  FeePayment,
+  PaymentReceipt,
+  WebhookLog,
+  WalletTransaction,
+  WalletTopupOrder,
+} = require('../models/PaymentUnified');
 const { emitDataChange } = require('../utils/realtime');
-const { verifyRazorpayWebhookSignature } = require('../services/razorpayService');
+const {
+  verifyRazorpayWebhookSignature,
+  verifyCollegeWebhookSignature,
+} = require('../services/razorpayService');
+const { claimPayment } = require('../services/payment/claimPayment');
+const { oid, bothForms, nowIso } = require('../utils/androidHelpers');
 
 const CYCLE_MONTHS = { monthly: 1, quarterly: 3, yearly: 12 };
 
@@ -223,6 +237,123 @@ async function reconcileRefund(req, payment, refund, webhookEvent) {
   });
 }
 
+async function reconcileAndroidCaptured(req, paymentEntity, resolvedCollegeId) {
+  const notes = paymentEntity?.notes || {};
+  if (notes.purpose === 'canteen_wallet_topup' && notes.userId) {
+    const order = await WalletTopupOrder.findOneAndUpdate(
+      { razorpayOrderId: paymentEntity.order_id, status: 'created' },
+      { $set: { status: 'paid', razorpayPaymentId: paymentEntity.id } },
+      { new: true }
+    );
+    if (order) {
+      const creditAmt = Number(paymentEntity.amount || 0) / 100;
+      const user = await User.findByIdAndUpdate(
+        order.userId,
+        { $inc: { walletBalance: creditAmt } },
+        { new: true }
+      );
+      await WalletTransaction.create({
+        collegeId: order.collegeId,
+        userId: order.userId,
+        type: 'credit',
+        amount: creditAmt,
+        balanceAfter: Number(user?.walletBalance || creditAmt),
+        referenceId: paymentEntity.id,
+        description: `Wallet Top-up (${paymentEntity.id})`,
+      });
+    }
+    return true;
+  }
+
+  if (notes.purpose === 'erp_subscription' && notes.userId) {
+    const userId = oid(notes.userId);
+    const user = userId ? await User.findById(userId).lean() : null;
+    if (user) {
+      const targetCollegeId = oid(user.collegeId || resolvedCollegeId);
+      const now = new Date();
+      const end = new Date(now);
+      end.setMonth(end.getMonth() + 1);
+      if (targetCollegeId) {
+        await Subscription.updateMany({ collegeId: targetCollegeId, status: 'active' }, { $set: { status: 'expired' } });
+        await Subscription.create({
+          collegeId: targetCollegeId,
+          plan: ['basic', 'pro', 'enterprise'].includes(notes.plan) ? notes.plan : 'basic',
+          amount: Number(paymentEntity.amount || 0) / 100,
+          status: 'active',
+          startDate: now,
+          endDate: end,
+          billingCycle: 'monthly',
+          razorpayOrderId: paymentEntity.order_id,
+          razorpayPaymentId: paymentEntity.id,
+        });
+        await College.findByIdAndUpdate(targetCollegeId, { plan: notes.plan || 'basic', planExpiry: end });
+      }
+      await Notification.create({
+        userId: user._id,
+        collegeId: targetCollegeId || undefined,
+        title: 'Subscription Activated',
+        body: `Your ${notes.plan || 'basic'} plan is now active.`,
+        type: 'subscription',
+      }).catch(() => {});
+    }
+    return true;
+  }
+
+  if (notes.feeId) {
+    const feeOid = oid(notes.feeId);
+    const feeQuery = feeOid ? { _id: feeOid } : null;
+    if (resolvedCollegeId && feeQuery) feeQuery.collegeId = { $in: bothForms([resolvedCollegeId]) };
+    const fee = feeQuery ? await Fee.findOne(feeQuery) : null;
+    if (fee) {
+      const collegeId = resolvedCollegeId || fee.collegeId;
+      const studentId = fee.userId || fee.studentId;
+      const receiptCode = `fee_${String(fee._id).slice(-8)}_${Date.now()}`;
+      if (fee.status !== 'paid') {
+        fee.status = 'paid';
+        fee.paidAmount = fee.amount;
+        fee.paymentMethod = 'online';
+        fee.paidDate = new Date();
+        fee.receiptNo = fee.receiptNo || receiptCode;
+        await fee.save();
+      }
+      await FeePayment.create({
+        feePaymentId: paymentEntity.id,
+        collegeId,
+        studentId,
+        feeId: fee._id,
+        amount: Number(paymentEntity.amount || 0),
+        currency: paymentEntity.currency || 'INR',
+        feeType: fee.type || fee.feeType || 'general',
+        razorpayOrderId: paymentEntity.order_id,
+        razorpayPaymentId: paymentEntity.id,
+        status: 'captured',
+        receipt: receiptCode,
+        paidAt: nowIso(),
+      });
+      const rcpt = await PaymentReceipt.create({
+        collegeId,
+        feeId: fee._id,
+        userId: studentId,
+        amount: Number(paymentEntity.amount || 0),
+        razorpayPaymentId: paymentEntity.id,
+        receiptNo: receiptCode,
+      });
+      await Fee.updateOne({ _id: fee._id }, { $set: { receiptId: rcpt._id } });
+      if (studentId) {
+        await Notification.create({
+          userId: studentId,
+          collegeId,
+          title: 'Payment Confirmed',
+          body: `Your payment of Rs ${(Number(paymentEntity.amount || 0) / 100).toFixed(2)} has been confirmed.`,
+          type: 'fee',
+        }).catch(() => {});
+      }
+      return true;
+    }
+  }
+  return false;
+}
+
 const handleRazorpayWebhook = async (req, res, next) => {
   try {
     const signature = req.headers['x-razorpay-signature'];
@@ -232,33 +363,98 @@ const handleRazorpayWebhook = async (req, res, next) => {
       return res.status(400).json({ success: false, message: 'Missing webhook payload or signature' });
     }
 
-    if (!verifyRazorpayWebhookSignature(rawBody, signature)) {
-      return res.status(400).json({ success: false, message: 'Invalid Razorpay webhook signature' });
-    }
-
-    const event = payload.event;
+    const event = payload.event || 'unknown';
     const paymentEntity = getPaymentEntity(payload);
     const refundEntity = getRefundEntity(payload);
-    let payment = paymentEntity ? await findOrCreatePaymentRecord(paymentEntity) : null;
+    const collegeIdNote = paymentEntity?.notes?.collegeId || refundEntity?.notes?.collegeId || null;
+    const resolvedCollegeId = oid(collegeIdNote) || collegeIdNote;
 
+    let signatureValid = false;
+    if (collegeIdNote) {
+      // Fail-closed: college events MUST verify against that specific college's webhook secret
+      signatureValid = await verifyCollegeWebhookSignature(rawBody, signature, resolvedCollegeId);
+    } else {
+      signatureValid = verifyRazorpayWebhookSignature(rawBody, signature);
+    }
+
+    if (!signatureValid) {
+      await WebhookLog.create({
+        event,
+        eventId: payload.id || null,
+        razorpayPaymentId: paymentEntity?.id || refundEntity?.payment_id || null,
+        razorpayOrderId: paymentEntity?.order_id || null,
+        collegeId: resolvedCollegeId,
+        status: 'invalid_signature',
+        signatureVerified: false,
+      }).catch(() => {});
+      return res.status(403).json({ success: false, ok: false, message: 'Invalid Razorpay webhook signature' });
+    }
+
+    await WebhookLog.create({
+      event,
+      eventId: payload.id || null,
+      razorpayPaymentId: paymentEntity?.id || refundEntity?.payment_id || null,
+      razorpayOrderId: paymentEntity?.order_id || null,
+      collegeId: resolvedCollegeId,
+      status: 'received',
+      signatureVerified: true,
+      payloadSummary: {
+        entityId: paymentEntity?.id || refundEntity?.id || null,
+        notes: paymentEntity?.notes || refundEntity?.notes || {},
+      },
+    }).catch(() => {});
+
+    let payment = paymentEntity ? await findOrCreatePaymentRecord(paymentEntity) : null;
     if (!payment && refundEntity?.payment_id) {
       payment = await Payment.findOne({ razorpayPaymentId: refundEntity.payment_id });
     }
 
-    if (!payment) {
-      return res.status(202).json({ success: true, message: 'Webhook accepted; no matching payment record' });
+    if (event === 'payment.captured' && paymentEntity?.id) {
+      const claimed = await claimPayment(paymentEntity.id, { collegeId: resolvedCollegeId, source: 'webhook' });
+      if (!claimed) {
+        return res.json({ success: true, ok: true, duplicate: true, message: 'Webhook already processed' });
+      }
+      if (payment) {
+        if (payment.type === 'fee') await reconcileCapturedFee(req, payment, paymentEntity, event);
+        if (payment.type === 'subscription') await reconcileCapturedSubscription(req, payment, paymentEntity, event);
+      } else {
+        await reconcileAndroidCaptured(req, paymentEntity, resolvedCollegeId);
+      }
+      return res.json({ success: true, ok: true, message: 'Webhook processed' });
     }
 
-    if (event === 'payment.captured') {
-      if (payment.type === 'fee') await reconcileCapturedFee(req, payment, paymentEntity, event);
-      if (payment.type === 'subscription') await reconcileCapturedSubscription(req, payment, paymentEntity, event);
-    } else if (event === 'payment.failed') {
-      await reconcileFailedPayment(req, payment, paymentEntity, event);
-    } else if (event === 'refund.processed' || event === 'refund.created') {
-      await reconcileRefund(req, payment, refundEntity, event);
+    if (event === 'payment.failed') {
+      if (payment) await reconcileFailedPayment(req, payment, paymentEntity, event);
+      return res.json({ success: true, ok: true, message: 'Webhook processed' });
     }
 
-    res.json({ success: true, message: 'Webhook processed' });
+    if (event === 'refund.processed' || event === 'refund.created' || event === 'refund.failed') {
+      if (payment) await reconcileRefund(req, payment, refundEntity, event);
+      if (refundEntity?.payment_id) {
+        const fp = await FeePayment.findOne({ razorpayPaymentId: refundEntity.payment_id });
+        if (fp) {
+          if (event === 'refund.processed') {
+            fp.refundStatus = 'processed';
+            fp.refundId = refundEntity.id || fp.refundId;
+            fp.refundedAt = nowIso();
+          } else if (event === 'refund.failed') {
+            fp.refundStatus = 'failed';
+            fp.refundId = refundEntity.id || fp.refundId;
+          } else if (fp.refundStatus !== 'processed' && fp.refundStatus !== 'failed') {
+            fp.refundStatus = 'created';
+            fp.refundId = refundEntity.id || fp.refundId;
+          }
+          await fp.save();
+        }
+      }
+      return res.json({ success: true, ok: true, message: 'Webhook processed' });
+    }
+
+    if (!payment && event === 'payment.authorized') {
+      return res.json({ success: true, ok: true, message: 'Payment authorized' });
+    }
+
+    return res.status(202).json({ success: true, ok: true, message: 'Webhook accepted' });
   } catch (error) {
     next(error);
   }

@@ -1,7 +1,8 @@
 const dns = require('dns');
 const mongoose = require('mongoose');
 
-if (process.env.MONGO_URI && process.env.MONGO_URI.includes('+srv')) {
+const initialMongoUri = process.env.MONGO_URI || process.env.MONGODB_URI;
+if (initialMongoUri && initialMongoUri.includes('+srv')) {
   dns.setServers(['8.8.8.8', '8.8.4.4']);
 }
 
@@ -24,9 +25,9 @@ function maskMongoUri(uri) {
 }
 
 function getMongoUri() {
-  const uri = process.env.MONGO_URI;
+  const uri = process.env.MONGO_URI || process.env.MONGODB_URI;
   if (!uri) {
-    throw new Error('MONGO_URI is required. Set it to your local MongoDB or MongoDB Atlas connection string.');
+    throw new Error('MONGO_URI (or MONGODB_URI) is required. Set it to your local MongoDB or MongoDB Atlas connection string.');
   }
   return uri;
 }
@@ -36,6 +37,7 @@ function getMongoOptions() {
 
   return {
     appName: process.env.MONGO_APP_NAME || 'VishvaERP',
+    ...(process.env.MONGODB_DB ? { dbName: process.env.MONGODB_DB } : {}),
     maxPoolSize: readNumber('MONGO_MAX_POOL_SIZE', 20),
     minPoolSize: readNumber('MONGO_MIN_POOL_SIZE', isProduction ? 2 : 0),
     serverSelectionTimeoutMS: readNumber('MONGO_SERVER_SELECTION_TIMEOUT_MS', 10000),
@@ -160,5 +162,7 @@ module.exports = {
   connectDB,
   disconnectDB,
   getDbHealth,
+  getMongoOptions,
+  getMongoUri,
   pingDatabase,
 };

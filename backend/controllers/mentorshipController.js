@@ -4,6 +4,7 @@ const User = require('../models/User');
 const { emitDataChange } = require('../utils/realtime');
 const { logAudit } = require('../services/auditService');
 const { regexFilter } = require('../utils/parseHelpers');
+const { isCollegeAdmin, isAdminUser } = require('../middleware/rbac');
 
 const getAvailableMentors = asyncHandler(async (req, res) => {
   const { type, search } = req.query;
@@ -81,7 +82,7 @@ const updateMentorshipStatus = asyncHandler(async (req, res) => {
 
   const isMentor = mentorship.mentorId.toString() === req.user._id.toString();
   const isMentee = mentorship.menteeId.toString() === req.user._id.toString();
-  if (!isMentor && !isMentee && req.user.role !== 'collegeAdmin') {
+  if (!isMentor && !isMentee && !isAdminUser(req.user)) {
     return res.status(403).json({ success: false, message: 'Not authorized' });
   }
 
@@ -113,7 +114,7 @@ const scheduleSession = asyncHandler(async (req, res) => {
   const isParticipant =
     String(mentorship.mentorId) === String(req.user._id) ||
     String(mentorship.menteeId) === String(req.user._id);
-  if (!isParticipant && req.user.role !== 'collegeAdmin' && req.user.role !== 'superadmin') {
+  if (!isParticipant && !isAdminUser(req.user)) {
     return res.status(403).json({ success: false, message: 'Not authorized to schedule a session on this mentorship' });
   }
 
@@ -158,7 +159,7 @@ const updateSession = asyncHandler(async (req, res) => {
   const isParticipant =
     String(session.mentorId) === String(req.user._id) ||
     String(session.menteeId) === String(req.user._id);
-  if (!isParticipant && req.user.role !== 'collegeAdmin' && req.user.role !== 'superadmin') {
+  if (!isParticipant && !isAdminUser(req.user)) {
     return res.status(403).json({ success: false, message: 'Not authorized to modify this session' });
   }
 

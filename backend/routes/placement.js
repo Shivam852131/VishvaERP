@@ -36,6 +36,8 @@ const {
 const router = express.Router();
 router.use(protect, sameCollege, requireSubscription);
 
+router.use('/', require('./aiPrepCareer').placementAndroidExtRouter);
+
 // Companies
 router.post('/companies', authorize('collegeAdmin', 'superadmin'), createCompany);
 router.get('/companies', getCompanies);

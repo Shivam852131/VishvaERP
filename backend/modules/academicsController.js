@@ -70,7 +70,7 @@ async function resolveAccessibleStudent(user, requestedStudentId) {
       .select('name email phone rollNo semester department collegeId dateOfBirth gender bloodGroup admissionDate enrollmentNo section address createdAt parentId');
   }
 
-  if ((user.role === 'collegeAdmin' || user.role === 'faculty') && requestedStudentId) {
+  if ((isCollegeAdmin(user) || canonicalRole(user.role) === 'faculty') && requestedStudentId) {
     return User.findOne({ _id: requestedStudentId, collegeId: user.collegeId, role: 'student' })
       .select('name email phone rollNo semester department collegeId dateOfBirth gender bloodGroup admissionDate enrollmentNo section address createdAt parentId');
   }

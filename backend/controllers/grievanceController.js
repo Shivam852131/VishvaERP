@@ -2,6 +2,7 @@ const asyncHandler = require('../middleware/asyncHandler');
 const Grievance = require('../models/Grievance');
 const { logAudit } = require('../services/auditService');
 const { emitDataChange } = require('../utils/realtime');
+const { isSuperAdmin, isAdminUser, isStaffUser } = require('../middleware/rbac');
 
 const createGrievance = asyncHandler(async (req, res) => {
   const { category, subject, description, priority, assignedTo } = req.body;
@@ -48,7 +49,7 @@ const getGrievanceById = asyncHandler(async (req, res) => {
     .populate('responses.responder', 'name role');
   if (!grievance) return res.status(404).json({ success: false, message: 'Grievance not found' });
 
-  const isStaff = ['collegeAdmin', 'superadmin', 'faculty'].includes(req.user.role);
+  const isStaff = isStaffUser(req.user);
   
   // Non-staff (students & parents) can strictly only view grievances they themselves raised
   if (!isStaff && String(grievance.raisedBy?._id || grievance.raisedBy) !== String(req.user._id)) {
@@ -62,14 +63,14 @@ const getGrievanceById = asyncHandler(async (req, res) => {
   }
 
   // Preserve whistleblower anonymity: redact raisedBy details if marked anonymous
-  if (grievanceObj.isAnonymous && req.user.role !== 'superadmin') {
+  if (grievanceObj.isAnonymous && !isSuperAdmin(req.user)) {
     grievanceObj.raisedBy = { name: 'Anonymous Student', role: 'student' };
   }
 
   // Enrich responses with 'from' field for frontend display compatibility
   grievanceObj.responses = (grievanceObj.responses || []).map(r => ({
     ...r,
-    from: (r.responder?.role === 'collegeAdmin' || r.responder?.role === 'superadmin')
+    from: isAdminUser(r.responder)
       ? 'admin'
       : (String(r.responder?._id || r.responder) === String(req.user._id) ? 'student' : 'staff'),
   }));
@@ -81,7 +82,7 @@ const updateGrievance = asyncHandler(async (req, res) => {
   const grievance = await Grievance.findOne({ _id: req.params.id, collegeId: req.user.collegeId });
   if (!grievance) return res.status(404).json({ success: false, message: 'Grievance not found' });
 
-  const isAdmin = ['collegeAdmin', 'superadmin'].includes(req.user.role);
+  const isAdmin = isAdminUser(req.user);
   const { status, assignedTo, priority, resolution } = req.body;
 
   if (!isAdmin) {
@@ -118,7 +119,7 @@ const escalateGrievance = asyncHandler(async (req, res) => {
   if (!grievance) return res.status(404).json({ success: false, message: 'Grievance not found' });
 
   const isOwner = String(grievance.raisedBy) === String(req.user._id);
-  const isAdmin = ['collegeAdmin', 'superadmin'].includes(req.user.role);
+  const isAdmin = isAdminUser(req.user);
   if (!isOwner && !isAdmin) {
     return res.status(403).json({ success: false, message: 'Not authorized to escalate this grievance' });
   }
@@ -159,7 +160,7 @@ const addResponse = asyncHandler(async (req, res) => {
   const grievance = await Grievance.findOne({ _id: req.params.id, collegeId: req.user.collegeId });
   if (!grievance) return res.status(404).json({ success: false, message: 'Grievance not found' });
 
-  const isStaff = ['collegeAdmin', 'superadmin', 'faculty'].includes(req.user.role);
+  const isStaff = isStaffUser(req.user);
   if (!isStaff && String(grievance.raisedBy) !== String(req.user._id)) {
     return res.status(403).json({ success: false, message: 'Not authorized to respond to this grievance' });
   }

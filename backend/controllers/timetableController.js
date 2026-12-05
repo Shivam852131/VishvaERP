@@ -7,6 +7,8 @@ const { emitDataChange } = require('../utils/realtime');
 const { parseSemester } = require('../utils/parseHelpers');
 const { logAudit } = require('../services/auditService');
 const { getChildStudentIds, NO_MATCH } = require('../utils/accessControl');
+const { isAdminUser } = require('../middleware/rbac');
+const { normalizeDayShort } = require('../utils/androidHelpers');
 
 /**
  * Helper: Convert "HH:MM" (24h) to minutes from midnight
@@ -73,6 +75,21 @@ const getTimetable = asyncHandler(async (req, res) => {
     .populate('facultyId', 'name email designation avatar')
     .sort({ dayOfWeek: 1, startTime: 1 })
     .lean();
+
+  if (req.clientDialect === 'android') {
+    res.setHeader('X-Total-Count', String(timetable.length));
+    return res.json(timetable.map((s) => ({
+      id: String(s._id),
+      day: normalizeDayShort(s.dayOfWeek),
+      start: s.startTime,
+      end: s.endTime,
+      course_id: s.courseId ? String(s.courseId._id || s.courseId) : '',
+      course_name: s.courseId?.name || s.subjectId?.name || 'Class Session',
+      course_code: s.courseId?.code || s.subjectId?.code || 'GEN101',
+      faculty_name: s.facultyId?.name || 'Faculty Member',
+      room: s.room || 'Classroom',
+    })));
+  }
 
   res.json({
     success: true,
@@ -559,7 +576,7 @@ const exportICS = asyncHandler(async (req, res) => {
       return res.status(404).json({ success: false, message: 'No linked student timetable to export' });
     }
     query.semester = { $in: values };
-  } else if (!['collegeAdmin', 'superadmin'].includes(req.user.role)) {
+  } else if (!isAdminUser(req.user)) {
     // Any other role would otherwise receive the entire college timetable.
     return res.status(403).json({ success: false, message: 'Access denied: timetable export is limited to your own schedule' });
   }

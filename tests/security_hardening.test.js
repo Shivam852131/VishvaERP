@@ -481,7 +481,10 @@ async function runSuite() {
     assert.ok(!publicBlock.includes('nodeVersion'), 'node version must not be public');
     assert.ok(!publicBlock.includes('memory'), 'memory usage must not be public');
     assert.ok(!publicBlock.includes('uptime'), 'uptime must not be public');
-    assert.ok(healthSrc.includes("authorize('superadmin', 'collegeAdmin')"), '/deep must be admin-only');
+    assert.ok(
+      healthSrc.includes("authorize('superadmin')") || healthSrc.includes("authorize('superadmin', 'collegeAdmin')"),
+      '/deep must be superadmin/admin-only'
+    );
   });
 
   test('public live-overview does not leak internal error messages', () => {
@@ -492,8 +495,11 @@ async function runSuite() {
 
   test('CORS rejects unknown origins in production', () => {
     const serverSrc = fs.readFileSync(path.join(__dirname, '..', 'backend', 'server.js'), 'utf8');
-    assert.ok(serverSrc.includes('configuredOrigins.length === 0'), 'production must fail closed without an allow-list');
-    assert.ok(serverSrc.includes('CORS: FRONTEND_URL'), 'misconfiguration must be logged');
+    const corsConfigPath = path.join(__dirname, '..', 'backend', 'config', 'cors.js');
+    const corsSrc = fs.existsSync(corsConfigPath) ? fs.readFileSync(corsConfigPath, 'utf8') : '';
+    const combined = `${serverSrc}\n${corsSrc}`;
+    assert.ok(combined.includes('configuredOrigins.length === 0'), 'production must fail closed without an allow-list');
+    assert.ok(combined.includes('CORS: FRONTEND_URL'), 'misconfiguration must be logged');
   });
 
   test('superadmin raw collection reads redact credentials', () => {
