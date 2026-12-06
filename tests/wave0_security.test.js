@@ -589,6 +589,23 @@ async function runSuite() {
     }
     assert.strictEqual(checkAccess(findAuthorizeLayer(inventoryRouter, '/stats', 'get'), 'student'), 403);
 
+    const { whatsappRouter } = require('../backend/routes/commsAndGoogle');
+    for (const r of ['superadmin', 'collegeAdmin', 'parent', 'student']) {
+      assert.strictEqual(checkAccess(findAuthorizeLayer(whatsappRouter, '/status', 'get'), r), 200);
+      assert.strictEqual(checkAccess(findAuthorizeLayer(whatsappRouter, '/link', 'put'), r), 200);
+      assert.strictEqual(checkAccess(findAuthorizeLayer(whatsappRouter, '/messages', 'get'), r), 200);
+      assert.strictEqual(checkAccess(findAuthorizeLayer(whatsappRouter, '/send', 'post'), r), 200);
+      assert.strictEqual(checkAccess(findAuthorizeLayer(whatsappRouter, '/test', 'post'), r), 200);
+    }
+    assert.strictEqual(checkAccess(findAuthorizeLayer(whatsappRouter, '/broadcast', 'post'), 'collegeAdmin'), 200);
+    assert.strictEqual(checkAccess(findAuthorizeLayer(whatsappRouter, '/broadcast', 'post'), 'student'), 403);
+
+    const notifPrefRouter = require('../backend/routes/notificationPreferences');
+    for (const r of ['superadmin', 'collegeAdmin', 'parent', 'student']) {
+      assert.strictEqual(checkAccess(findAuthorizeLayer(notifPrefRouter, '/preferences', 'get'), r), 200);
+      assert.strictEqual(checkAccess(findAuthorizeLayer(notifPrefRouter, '/preferences', 'put'), r), 200);
+    }
+
     const adminUsersSrc = fs.readFileSync(path.resolve(__dirname, '../backend/routes/adminUsers.js'), 'utf8');
     const collegeAdminSrc = fs.readFileSync(path.resolve(__dirname, '../backend/controllers/collegeAdminController.js'), 'utf8');
     for (const r of ['accountant', 'librarian', 'warden', 'transport']) {

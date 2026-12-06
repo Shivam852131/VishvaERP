@@ -2,7 +2,7 @@ const mongoose = require('mongoose');
 
 const parentNotificationPreferenceSchema = new mongoose.Schema({
   userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, unique: true },
-  collegeId: { type: mongoose.Schema.Types.ObjectId, ref: 'College', required: true },
+  collegeId: { type: mongoose.Schema.Types.ObjectId, ref: 'College', required: false, default: null },
   channels: {
     push: { type: Boolean, default: true },
     email: { type: Boolean, default: true },
