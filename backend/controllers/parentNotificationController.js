@@ -1,6 +1,8 @@
 const asyncHandler = require('../middleware/asyncHandler');
 const { getPreferences, updatePreferences, TEMPLATES } = require('../services/parentNotificationService');
 const pushService = require('../services/pushNotificationService');
+const { Notification } = require('../models/Communication');
+const { emitNotification } = require('../utils/realtime');
 const emailService = require('../services/emailService');
 const whatsappService = require('../services/whatsappService');
 
@@ -41,6 +43,16 @@ const sendTestNotification = asyncHandler(async (req, res) => {
     result = await pushService.sendToUser(req.user._id, { title: 'Test Push Notification', body: 'This is a test push notification from VishvaERP.', url: '/', type: 'test' });
   } else if (channel === 'email') {
     result = await emailService.sendMail({ to: req.user.email, subject: 'Test Email - VishvaERP', html: '<h2>Test Email</h2><p>This is a test email from VishvaERP parent notification system.</p>' });
+    const doc = await Notification.create({
+      userId: req.user._id,
+      collegeId: req.collegeId || req.user.collegeId || null,
+      title: 'Test Email - VishvaERP',
+      body: result?.success ? `Delivered live test email to ${req.user.email}.` : `Test email logged for ${req.user.email}. Configure SMTP env variables for external carrier delivery.`,
+      type: 'info',
+      isRead: false,
+      delivery: { email: { status: result?.success ? 'sent' : 'pending', sentAt: new Date() } },
+    });
+    emitNotification(req.user._id, doc);
   } else if (channel === 'whatsapp') {
     const prefs = await getPreferences(req.user._id);
     const phone = prefs?.whatsappPhone || req.user.phone;
