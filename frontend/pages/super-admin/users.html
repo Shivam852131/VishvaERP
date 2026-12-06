@@ -120,6 +120,7 @@
     .role-segmented-bar {
       display: flex;
       align-items: center;
+      flex-wrap: wrap;
       gap: 6px;
       background: #FFFFFF;
       padding: 6px;
@@ -610,6 +611,26 @@
           <i class="fas fa-users"></i> <span>Parents</span>
           <span class="role-count-pill" id="countRoleParent">0</span>
         </button>
+        <button class="role-segmented-btn tab-btn" data-role="accountant" onclick="filterByRole('accountant',this)">
+          <i class="fas fa-calculator"></i> <span>Accountants</span>
+          <span class="role-count-pill" id="countRoleAccountant">0</span>
+        </button>
+        <button class="role-segmented-btn tab-btn" data-role="librarian" onclick="filterByRole('librarian',this)">
+          <i class="fas fa-book-reader"></i> <span>Librarians</span>
+          <span class="role-count-pill" id="countRoleLibrarian">0</span>
+        </button>
+        <button class="role-segmented-btn tab-btn" data-role="warden" onclick="filterByRole('warden',this)">
+          <i class="fas fa-building-user"></i> <span>Wardens</span>
+          <span class="role-count-pill" id="countRoleWarden">0</span>
+        </button>
+        <button class="role-segmented-btn tab-btn" data-role="transport" onclick="filterByRole('transport',this)">
+          <i class="fas fa-bus"></i> <span>Transport</span>
+          <span class="role-count-pill" id="countRoleTransport">0</span>
+        </button>
+        <button class="role-segmented-btn tab-btn" data-role="superadmin" onclick="filterByRole('superadmin',this)">
+          <i class="fas fa-crown"></i> <span>Super Admins</span>
+          <span class="role-count-pill" id="countRoleSuperadmin">0</span>
+        </button>
       </div>
 
       <!-- UNIFIED FILTER TOOLBAR -->
@@ -814,6 +835,11 @@
           <option value="faculty">Faculty</option>
           <option value="student">Student</option>
           <option value="parent">Parent</option>
+          <option value="accountant">Accountant</option>
+          <option value="librarian">Librarian</option>
+          <option value="warden">Warden</option>
+          <option value="transport">Transport Manager</option>
+          <option value="superadmin">Super Admin</option>
         </select>
       </div>
       <div class="form-group"><label class="form-label text-xs font-bold">Associated College</label>
@@ -848,6 +874,11 @@
           <option value="faculty">Faculty</option>
           <option value="student">Student</option>
           <option value="parent">Parent</option>
+          <option value="accountant">Accountant</option>
+          <option value="librarian">Librarian</option>
+          <option value="warden">Warden</option>
+          <option value="transport">Transport Manager</option>
+          <option value="superadmin">Super Admin</option>
         </select>
       </div>
       <div class="form-group"><label class="form-label text-xs font-bold">Associated College</label>

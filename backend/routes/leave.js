@@ -19,13 +19,15 @@ const router = express.Router();
 router.use(protect);
 router.use(sameCollege);
 
+const LEAVE_APPLICANT_ROLES = ['faculty', 'student', 'collegeAdmin', 'superadmin', 'accountant', 'librarian', 'warden', 'transport'];
+
 // Applicant routes (Faculty, Student, Staff)
-router.post('/apply', authorize('faculty', 'student', 'collegeAdmin', 'superadmin'), applyLeave);
-router.post('/leaves/apply', authorize('faculty', 'student', 'collegeAdmin', 'superadmin'), applyLeave);
-router.get('/my-leaves', authorize('faculty', 'student', 'collegeAdmin', 'superadmin'), getMyLeaves);
-router.get('/leaves/my-leaves', authorize('faculty', 'student', 'collegeAdmin', 'superadmin'), getMyLeaves);
-router.put('/:id/cancel', authorize('faculty', 'student', 'collegeAdmin', 'superadmin'), cancelLeave);
-router.put('/leaves/:id/cancel', authorize('faculty', 'student', 'collegeAdmin', 'superadmin'), cancelLeave);
+router.post('/apply', authorize(...LEAVE_APPLICANT_ROLES), applyLeave);
+router.post('/leaves/apply', authorize(...LEAVE_APPLICANT_ROLES), applyLeave);
+router.get('/my-leaves', authorize(...LEAVE_APPLICANT_ROLES), getMyLeaves);
+router.get('/leaves/my-leaves', authorize(...LEAVE_APPLICANT_ROLES), getMyLeaves);
+router.put('/:id/cancel', authorize(...LEAVE_APPLICANT_ROLES), cancelLeave);
+router.put('/leaves/:id/cancel', authorize(...LEAVE_APPLICANT_ROLES), cancelLeave);
 
 // Substitute faculty coverage handshake
 router.get('/substitute-requests', authorize('faculty', 'collegeAdmin', 'superadmin'), getMySubstituteRequests);

@@ -151,15 +151,42 @@ runTest('Toast construction uses textContent to prevent script injection', () =>
 // 5. Route Guarding Across All Application Portals
 console.log('\n[5/6] Testing Multi-Page Route Guards (getPageGuardRoles & requireAuth)...');
 
+const ROLE_ALIAS_MAP = {
+  super_admin: 'superadmin',
+  college_admin: 'collegeAdmin',
+};
+
+function normalizeWebsiteRole(role) {
+  const value = String(role || '').trim();
+  return ROLE_ALIAS_MAP[value] || value;
+}
+
 function getPageGuardRoles(path) {
   const normalizedPath = String(path || '').replace(/\\/g, '/').toLowerCase();
   if (normalizedPath.includes('/pages/super-admin/')) return ['superadmin'];
-  if (normalizedPath.includes('/pages/college-admin/')) return ['collegeAdmin'];
+  if (normalizedPath.includes('/pages/college-admin/')) {
+    if (/\/pages\/college-admin\/(fees|fee-structures|fee-analytics)\.html$/.test(normalizedPath)) {
+      return ['collegeAdmin', 'accountant'];
+    }
+    if (/\/pages\/college-admin\/library\.html$/.test(normalizedPath)) {
+      return ['collegeAdmin', 'librarian'];
+    }
+    if (/\/pages\/college-admin\/(hostel|grievances|complaints|visitors)\.html$/.test(normalizedPath)) {
+      return ['collegeAdmin', 'warden'];
+    }
+    if (/\/pages\/college-admin\/(transport|logistics)\.html$/.test(normalizedPath)) {
+      return ['collegeAdmin', 'transport'];
+    }
+    if (/\/pages\/college-admin\/profile\.html$/.test(normalizedPath)) {
+      return ['collegeAdmin', 'accountant', 'librarian', 'warden', 'transport'];
+    }
+    return ['collegeAdmin'];
+  }
   if (normalizedPath.includes('/pages/faculty/')) return ['faculty'];
   if (normalizedPath.includes('/pages/student/')) return ['student'];
   if (normalizedPath.includes('/pages/parent/')) return ['parent'];
   if (normalizedPath.includes('/pages/messages.html') || normalizedPath.includes('/pages/ai-tools.html')) {
-    return ['superadmin', 'collegeAdmin', 'faculty', 'student', 'parent'];
+    return ['superadmin', 'collegeAdmin', 'faculty', 'student', 'parent', 'accountant', 'librarian', 'warden', 'transport'];
   }
   return null;
 }
@@ -169,11 +196,15 @@ const ROLE_DASHBOARDS = {
   collegeAdmin: '/pages/college-admin/dashboard.html',
   faculty: '/pages/faculty/dashboard.html',
   student: '/pages/student/dashboard.html',
-  parent: '/pages/parent/dashboard.html'
+  parent: '/pages/parent/dashboard.html',
+  accountant: '/pages/college-admin/fees.html',
+  librarian: '/pages/college-admin/library.html',
+  warden: '/pages/college-admin/hostel.html',
+  transport: '/pages/college-admin/transport.html'
 };
 
 function resolveUnauthorizedRoleTarget(userRole) {
-  return ROLE_DASHBOARDS[userRole] || '/pages/login.html';
+  return ROLE_DASHBOARDS[normalizeWebsiteRole(userRole)] || '/pages/login.html';
 }
 
 runTest('getPageGuardRoles protects Super Admin portal pages', () => {
@@ -181,9 +212,13 @@ runTest('getPageGuardRoles protects Super Admin portal pages', () => {
   assert.deepStrictEqual(getPageGuardRoles('c:\\users\\frontend\\pages\\super-admin\\users.html'), ['superadmin']);
 });
 
-runTest('getPageGuardRoles protects College Admin portal pages', () => {
+runTest('getPageGuardRoles protects College Admin and specialist portal pages', () => {
   assert.deepStrictEqual(getPageGuardRoles('/pages/college-admin/courses.html'), ['collegeAdmin']);
-  assert.deepStrictEqual(getPageGuardRoles('/PAGES/COLLEGE-ADMIN/FEES.HTML'), ['collegeAdmin']);
+  assert.deepStrictEqual(getPageGuardRoles('/PAGES/COLLEGE-ADMIN/FEES.HTML'), ['collegeAdmin', 'accountant']);
+  assert.deepStrictEqual(getPageGuardRoles('/pages/college-admin/library.html'), ['collegeAdmin', 'librarian']);
+  assert.deepStrictEqual(getPageGuardRoles('/pages/college-admin/hostel.html'), ['collegeAdmin', 'warden']);
+  assert.deepStrictEqual(getPageGuardRoles('/pages/college-admin/transport.html'), ['collegeAdmin', 'transport']);
+  assert.deepStrictEqual(getPageGuardRoles('/pages/college-admin/profile.html'), ['collegeAdmin', 'accountant', 'librarian', 'warden', 'transport']);
 });
 
 runTest('getPageGuardRoles protects Faculty, Student, and Parent portal pages', () => {
@@ -193,16 +228,31 @@ runTest('getPageGuardRoles protects Faculty, Student, and Parent portal pages', 
 });
 
 runTest('getPageGuardRoles guards shared tools (ai-tools and messages) for all authenticated roles', () => {
-  const expected = ['superadmin', 'collegeAdmin', 'faculty', 'student', 'parent'];
+  const expected = ['superadmin', 'collegeAdmin', 'faculty', 'student', 'parent', 'accountant', 'librarian', 'warden', 'transport'];
   assert.deepStrictEqual(getPageGuardRoles('/pages/ai-tools.html'), expected);
   assert.deepStrictEqual(getPageGuardRoles('/pages/messages.html'), expected);
 });
 
-runTest('resolveUnauthorizedRoleTarget routes cross-role invaders to their own dashboard', () => {
+runTest('resolveUnauthorizedRoleTarget routes all 9 roles and aliases cleanly', () => {
   assert.strictEqual(resolveUnauthorizedRoleTarget('student'), '/pages/student/dashboard.html');
   assert.strictEqual(resolveUnauthorizedRoleTarget('faculty'), '/pages/faculty/dashboard.html');
   assert.strictEqual(resolveUnauthorizedRoleTarget('collegeAdmin'), '/pages/college-admin/dashboard.html');
+  assert.strictEqual(resolveUnauthorizedRoleTarget('college_admin'), '/pages/college-admin/dashboard.html');
+  assert.strictEqual(resolveUnauthorizedRoleTarget('super_admin'), '/pages/super-admin/dashboard.html');
+  assert.strictEqual(resolveUnauthorizedRoleTarget('accountant'), '/pages/college-admin/fees.html');
+  assert.strictEqual(resolveUnauthorizedRoleTarget('librarian'), '/pages/college-admin/library.html');
+  assert.strictEqual(resolveUnauthorizedRoleTarget('warden'), '/pages/college-admin/hostel.html');
+  assert.strictEqual(resolveUnauthorizedRoleTarget('transport'), '/pages/college-admin/transport.html');
   assert.strictEqual(resolveUnauthorizedRoleTarget('unknown'), '/pages/login.html');
+
+  const fsLocal = require('fs');
+  const pathLocal = require('path');
+  for (const rel of ['js/shared.js', 'pages/login.html', 'pages/verify.html', 'pages/super-admin/users.html', 'js/profile-page.js']) {
+    const src = fsLocal.readFileSync(pathLocal.resolve(__dirname, '../frontend', rel), 'utf8');
+    for (const r of ['accountant', 'librarian', 'warden', 'transport']) {
+      assert.ok(src.includes(r), `${rel} must support specialist role "${r}"`);
+    }
+  }
 });
 
 // 6. Security Configuration Headers & Link Hardening

@@ -874,10 +874,16 @@
 
   const roleRedirects = {
     superadmin: '/pages/super-admin/dashboard.html',
+    super_admin: '/pages/super-admin/dashboard.html',
     collegeAdmin: '/pages/college-admin/dashboard.html',
+    college_admin: '/pages/college-admin/dashboard.html',
     faculty: '/pages/faculty/dashboard.html',
     student: '/pages/student/dashboard.html',
     parent: '/pages/parent/dashboard.html',
+    accountant: '/pages/college-admin/fees.html',
+    librarian: '/pages/college-admin/library.html',
+    warden: '/pages/college-admin/hostel.html',
+    transport: '/pages/college-admin/transport.html',
   };
 
   // ── Auto-Session Check ──
@@ -1306,7 +1312,7 @@
 
       showSuccess('OTP verified! Redirecting...');
       setTimeout(() => {
-        window.location.href = roleRedirects[data.user.role] || roleRedirects['student'];
+        redirectToDashboard(data);
       }, 750);
     } catch (error) {
       showError(error.message);
@@ -1448,7 +1454,7 @@
 
       showSuccess('Login successful! Redirecting...');
       setTimeout(() => {
-        window.location.href = roleRedirects[data.user.role] || '/pages/student/dashboard.html';
+        redirectToDashboard(data);
       }, 750);
     } catch (error) {
       showError(error.message);

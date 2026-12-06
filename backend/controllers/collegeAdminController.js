@@ -344,11 +344,12 @@ const getFaculty = asyncHandler(async (req, res) => {
     res.json({ success: true, faculty: formatted, total: formatted.length });
   });
 
-// @desc    Create/update user (student/faculty/parent)
+// @desc    Create/update user (student/faculty/parent/specialist staff)
+const COLLEGE_CREATABLE_ROLES = new Set(['faculty', 'student', 'parent', 'accountant', 'librarian', 'warden', 'transport']);
 const createUser = asyncHandler(async (req, res) => {
-    let role = req.body.role || (req.originalUrl.includes('faculty') ? 'faculty' : 'student');
-    // Strictly prevent College Admin from provisioning Super Admin accounts
-    if (!['faculty', 'student', 'parent'].includes(role)) {
+    let role = String(req.body.role || (req.originalUrl.includes('faculty') ? 'faculty' : 'student')).trim();
+    // Strictly prevent College Admin from provisioning Super Admin / College Admin accounts
+    if (!COLLEGE_CREATABLE_ROLES.has(role)) {
       role = req.originalUrl.includes('faculty') ? 'faculty' : 'student';
     }
 

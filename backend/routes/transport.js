@@ -17,35 +17,36 @@ const {
 } = require('../controllers/logisticsController');
 
 const router = express.Router();
+const TRANSPORT_MANAGERS = ['collegeAdmin', 'superadmin', 'transport'];
 
 router.use(protect);
 router.use(sameCollege);
 
 // Dedicated fleet & pass routes
-router.get('/live-fleet', authorize('collegeAdmin', 'superadmin', 'student', 'faculty', 'parent'), getLiveFleet);
+router.get('/live-fleet', authorize(...TRANSPORT_MANAGERS, 'student', 'faculty', 'parent'), getLiveFleet);
 router.get('/my-pass', authorize('student'), getMyPass);
 router.get('/my-transport', authorize('student'), getMyTransport);
 
 // Collection routes
 router.route('/')
-  .get(authorize('collegeAdmin', 'superadmin', 'student', 'faculty', 'parent'), getRoutes)
-  .post(authorize('collegeAdmin', 'superadmin'), addRoute);
+  .get(authorize(...TRANSPORT_MANAGERS, 'student', 'faculty', 'parent'), getRoutes)
+  .post(authorize(...TRANSPORT_MANAGERS), addRoute);
 
 // Mount Android transport extensions (/routes, /stats, /my-route, /enroll, /deenroll/:routeId) BEFORE /:id
 router.use('/', require('./campusOpsAndroid').transportExtRouter);
 
 // Single route operations
 router.route('/:id')
-  .get(authorize('collegeAdmin', 'superadmin', 'student', 'faculty', 'parent'), getRouteById)
-  .put(authorize('collegeAdmin', 'superadmin'), updateRoute)
-  .delete(authorize('collegeAdmin', 'superadmin'), deleteRoute);
+  .get(authorize(...TRANSPORT_MANAGERS, 'student', 'faculty', 'parent'), getRouteById)
+  .put(authorize(...TRANSPORT_MANAGERS), updateRoute)
+  .delete(authorize(...TRANSPORT_MANAGERS), deleteRoute);
 
 // Enrollment & Pass management
-router.post('/:id/enroll', authorize('collegeAdmin', 'superadmin', 'student'), enrollStudent);
-router.post('/:id/unenroll', authorize('collegeAdmin', 'superadmin', 'student'), unenrollStudent);
+router.post('/:id/enroll', authorize(...TRANSPORT_MANAGERS, 'student'), enrollStudent);
+router.post('/:id/unenroll', authorize(...TRANSPORT_MANAGERS, 'student'), unenrollStudent);
 
 // Telemetry & GPS tracking
-router.post('/:id/gps', authorize('collegeAdmin', 'superadmin', 'faculty'), updateGPSLocation);
-router.get('/:id/live-gps', authorize('collegeAdmin', 'superadmin', 'student', 'faculty', 'parent'), getLiveGPS);
+router.post('/:id/gps', authorize(...TRANSPORT_MANAGERS, 'faculty'), updateGPSLocation);
+router.get('/:id/live-gps', authorize(...TRANSPORT_MANAGERS, 'student', 'faculty', 'parent'), getLiveGPS);
 
 module.exports = router;

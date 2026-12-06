@@ -1,10 +1,16 @@
 (function () {
   const ROLE_LABELS = {
     superadmin: 'Super Admin',
+    super_admin: 'Super Admin',
     collegeAdmin: 'College Admin',
+    college_admin: 'College Admin',
     faculty: 'Faculty',
     student: 'Student',
     parent: 'Parent',
+    accountant: 'Accountant',
+    librarian: 'Librarian',
+    warden: 'Warden',
+    transport: 'Transport Manager',
   };
 
   const DAY_ORDER = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];

@@ -6,7 +6,7 @@ const { emitDataChange } = require('../utils/realtime');
 const { regexFilter } = require('../utils/parseHelpers');
 const { buildUpdate } = require('../utils/safeUpdate');
 const { getChildStudentIds, NO_MATCH } = require('../utils/accessControl');
-const { isAdminUser } = require('../middleware/rbac');
+const { isAdminUser, canonicalRole } = require('../middleware/rbac');
 
 /**
  * Build the mongo filter for a loan record.
@@ -422,9 +422,9 @@ const getLibraryStats = asyncHandler(async (req, res) => {
     reserved: reservedCount,
   };
 
-  // Institution-wide fine revenue is a financial metric - it is only exposed
-  // to college administrators and super admins.
-  if (isAdminUser(req.user)) {
+  // Institution-wide fine revenue is a financial metric - exposed to college
+  // administrators, super admins, and librarians (stripped for students/parents/faculty).
+  if (isAdminUser(req.user) || canonicalRole(req.user?.role) === 'librarian') {
     stats.totalFineCollected = fineSum[0]?.total || 0;
   }
 
@@ -482,7 +482,7 @@ const exportLibraryReport = asyncHandler(async (req, res) => {
   res.status(200).send(csv);
 });
 
-const isAdminOrStaff = (user) => isAdminUser(user) || String(user?.role || '').toLowerCase() === 'faculty';
+const isAdminOrStaff = (user) => isAdminUser(user) || ['faculty', 'librarian'].includes(canonicalRole(user?.role));
 
 const adminIssueBook = asyncHandler(async (req, res) => {
   const { bookId, student_id, studentId, userId, dueDate } = req.body || {};

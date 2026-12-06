@@ -56,11 +56,11 @@ router.post('/assignments/:id/submit', authorize('student'), submitAssignment);
 
 router.route('/library/books')
   .get(getLibraryBooks)
-  .post(authorize('collegeAdmin'), createBook);
+  .post(authorize('collegeAdmin', 'librarian'), createBook);
 
 router.get('/library/records', getLibraryRecords);
-router.post('/library/issue', authorize('collegeAdmin', 'student', 'parent'), issueBook);
-router.post('/library/return', authorize('collegeAdmin', 'student', 'parent'), returnBook);
+router.post('/library/issue', authorize('collegeAdmin', 'librarian', 'student', 'parent'), issueBook);
+router.post('/library/return', authorize('collegeAdmin', 'librarian', 'student', 'parent'), returnBook);
 
 router.put('/assignments/:id/grade/:submissionId', authorize('faculty', 'collegeAdmin'), gradeSubmission);
 
