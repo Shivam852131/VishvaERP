@@ -139,6 +139,22 @@ const messMenuSchema = new mongoose.Schema({
 
 messMenuSchema.index({ collegeId: 1, hostelId: 1 });
 
+// Daily Hostel Roll Call / Night Attendance Schema
+const hostelRollCallSchema = new mongoose.Schema({
+  collegeId: { type: mongoose.Schema.Types.ObjectId, ref: 'College', required: true, index: true },
+  hostelId: { type: mongoose.Schema.Types.ObjectId, ref: 'Hostel', required: true },
+  date: { type: String, required: true }, // YYYY-MM-DD
+  markedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+  records: [{
+    studentId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+    roomNumber: { type: String, default: '' },
+    status: { type: String, enum: ['present', 'absent', 'outpass', 'leave'], default: 'present' },
+    remarks: { type: String, default: '' },
+  }],
+}, { timestamps: true });
+
+hostelRollCallSchema.index({ collegeId: 1, hostelId: 1, date: 1 }, { unique: true });
+
 const Hostel = mongoose.model('Hostel', hostelSchema);
 const Room = mongoose.model('Room', roomSchema);
 const Bed = mongoose.model('Bed', bedSchema);
@@ -146,6 +162,7 @@ const HostelApplication = mongoose.model('HostelApplication', hostelApplicationS
 const HostelOutpass = mongoose.model('HostelOutpass', hostelOutpassSchema);
 const HostelVisitor = mongoose.model('HostelVisitor', hostelVisitorSchema);
 const MessMenu = mongoose.model('MessMenu', messMenuSchema);
+const HostelRollCall = mongoose.model('HostelRollCall', hostelRollCallSchema);
 
 module.exports = {
   Hostel,
@@ -155,4 +172,5 @@ module.exports = {
   HostelOutpass,
   HostelVisitor,
   MessMenu,
+  HostelRollCall,
 };

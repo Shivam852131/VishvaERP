@@ -3,6 +3,9 @@ const Visitor = require('../models/Visitor');
 const User = require('../models/User');
 const { logAudit } = require('../services/auditService');
 const { emitDataChange } = require('../utils/realtime');
+const { isStaffUser, canonicalRole } = require('../middleware/rbac');
+
+const isVisitorStaff = (user) => isStaffUser(user) || canonicalRole(user?.role) === 'warden';
 
 function escapeRegex(text) {
   return String(text || '').replace(/[-[\]{}()*+?.,\\^$|#\s]/g, '\\$&');
@@ -301,9 +304,8 @@ const getVisitors = asyncHandler(async (req, res) => {
     hostUserId,
   } = req.query;
 
-  const { isStaffUser } = require('../middleware/rbac');
   const query = { collegeId: req.user.collegeId };
-  if (!isStaffUser(req.user)) {
+  if (!isVisitorStaff(req.user)) {
     query.hostUserId = req.user._id;
   }
 
@@ -315,7 +317,7 @@ const getVisitors = asyncHandler(async (req, res) => {
     query.category = category;
   }
 
-  if (hostUserId && isStaffUser(req.user)) {
+  if (hostUserId && isVisitorStaff(req.user)) {
     query.hostUserId = hostUserId;
   }
 
@@ -400,9 +402,8 @@ const getVisitorById = asyncHandler(async (req, res) => {
 const getGatePass = asyncHandler(async (req, res) => {
   const passIdentifier = req.params.gatePass || req.params.id;
 
-  const { isStaffUser } = require('../middleware/rbac');
   const query = { collegeId: req.user.collegeId };
-  if (!isStaffUser(req.user)) {
+  if (!isVisitorStaff(req.user)) {
     query.hostUserId = req.user._id;
   }
   if (/^[a-f\d]{24}$/i.test(passIdentifier)) {
@@ -689,6 +690,36 @@ const deleteVisitor = asyncHandler(async (req, res) => {
   res.json({ success: true, message: 'Visitor record deleted' });
 });
 
+const approveVisitor = asyncHandler(async (req, res) => {
+  const visitor = await Visitor.findOne({ _id: req.params.id, collegeId: req.user.collegeId });
+  if (!visitor) return res.status(404).json({ success: false, message: 'Visitor not found' });
+  if (visitor.isBlacklisted) {
+    return res.status(403).json({ success: false, message: 'Cannot approve a blacklisted visitor' });
+  }
+  visitor.status = 'checked-in';
+  visitor.approvedBy = req.user._id;
+  if (!visitor.checkInTime) visitor.checkInTime = new Date();
+  if (req.body?.badgeNumber) visitor.badgeNumber = String(req.body.badgeNumber).trim();
+  await visitor.save();
+  logAudit(req, 'update', 'visitor', { resourceId: visitor._id, description: `Approved visitor pass: ${visitor.visitorName}` });
+  emitDataChange(req, { collegeId: String(req.user.collegeId), roles: ['collegeAdmin', 'warden', 'superadmin'], resource: 'visitors', action: 'approved' });
+  res.json({ success: true, visitor, data: visitor, message: 'Visitor pass approved and checked in' });
+});
+
+const declineVisitor = asyncHandler(async (req, res) => {
+  const visitor = await Visitor.findOne({ _id: req.params.id, collegeId: req.user.collegeId });
+  if (!visitor) return res.status(404).json({ success: false, message: 'Visitor not found' });
+  visitor.status = 'cancelled';
+  visitor.approvedBy = req.user._id;
+  if (req.body?.reason) {
+    visitor.securityNotes = `${visitor.securityNotes || ''} [Declined: ${String(req.body.reason).trim()}]`.trim();
+  }
+  await visitor.save();
+  logAudit(req, 'update', 'visitor', { resourceId: visitor._id, description: `Declined visitor pass: ${visitor.visitorName}` });
+  emitDataChange(req, { collegeId: String(req.user.collegeId), roles: ['collegeAdmin', 'warden', 'superadmin'], resource: 'visitors', action: 'declined' });
+  res.json({ success: true, visitor, data: visitor, message: 'Visitor pass declined' });
+});
+
 module.exports = {
   createVisitor,
   preRegisterVisitor,
@@ -699,6 +730,8 @@ module.exports = {
   verifyGatePass,
   checkOutVisitor,
   cancelVisitor,
+  approveVisitor,
+  declineVisitor,
   blacklistVisitor,
   getVisitorStats,
   exportVisitors,

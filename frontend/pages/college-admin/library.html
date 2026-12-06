@@ -366,8 +366,16 @@
 let allBooks = [];
 let allIssues = [];
 
-function openModal(id) { document.getElementById(id).classList.add('show'); }
-function closeModal(id) { document.getElementById(id).classList.remove('show'); }
+function openModal(id) {
+  const m = document.getElementById(id);
+  if (!m) return;
+  if (m.style.display === 'none') m.style.display = '';
+  m.classList.add('show', 'open');
+}
+function closeModal(id) {
+  const m = document.getElementById(id);
+  if (m) m.classList.remove('show', 'open');
+}
 
 function switchTab(tab) {
   document.querySelectorAll('.tab-item').forEach(el => el.classList.remove('active'));
@@ -640,6 +648,7 @@ loadStats();
 loadBooks();
 </script>
   <script src="../../js/ui-text.js"></script>
+  <script src="../../live/specialist-consoles.js"></script>
   <script src="../../js/portal-branding.js"></script>
 </body>
 </html>

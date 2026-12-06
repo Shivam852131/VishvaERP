@@ -335,8 +335,11 @@ function getPageGuardRoles(path = window.location.pathname) {
     if (/\/pages\/college-admin\/library\.html$/.test(normalizedPath)) {
       return ['collegeAdmin', 'librarian'];
     }
-    if (/\/pages\/college-admin\/(hostel|grievances|complaints|visitors)\.html$/.test(normalizedPath)) {
+    if (/\/pages\/college-admin\/(hostel|visitors)\.html$/.test(normalizedPath)) {
       return ['collegeAdmin', 'warden'];
+    }
+    if (/\/pages\/college-admin\/(grievances|complaints)\.html$/.test(normalizedPath)) {
+      return ['collegeAdmin', 'accountant', 'librarian', 'warden', 'transport'];
     }
     if (/\/pages\/college-admin\/(transport|logistics)\.html$/.test(normalizedPath)) {
       return ['collegeAdmin', 'transport'];
@@ -633,6 +636,53 @@ function initSidebar() {
 
   const activeUserRole = normalizeWebsiteRole(api.getUser()?.role);
   const isSpecialistStaff = ['accountant', 'librarian', 'warden', 'transport'].includes(activeUserRole);
+  if (isSpecialistStaff && currentPath.toLowerCase().includes('/pages/college-admin/')) {
+    const nav = sidebar.querySelector('.sidebar-nav');
+    if (nav) {
+      const specialistExtraLinks = {
+        accountant: [
+          ['fee-structures.html', 'fas fa-layer-group', 'Fee Structures'],
+          ['fee-analytics.html', 'fas fa-chart-bar', 'Fee Analytics'],
+          ['grievances.html', 'fas fa-exclamation-circle', 'Fee Tickets'],
+          ['../messages.html', 'fas fa-comments', 'Messages'],
+          ['../ai-tools.html', 'fas fa-robot', 'AI Hub'],
+        ],
+        librarian: [
+          ['library.html', 'fas fa-book', 'Library Desk'],
+          ['grievances.html', 'fas fa-exclamation-circle', 'Library Tickets'],
+          ['../messages.html', 'fas fa-comments', 'Messages'],
+          ['../ai-tools.html', 'fas fa-robot', 'AI Hub'],
+        ],
+        warden: [
+          ['hostel.html', 'fas fa-building', 'Hostel Command'],
+          ['visitors.html', 'fas fa-id-badge', 'Visitors & Passes'],
+          ['grievances.html', 'fas fa-exclamation-circle', 'Hostel Tickets'],
+          ['../messages.html', 'fas fa-comments', 'Messages'],
+          ['../ai-tools.html', 'fas fa-robot', 'AI Hub'],
+        ],
+        transport: [
+          ['transport.html', 'fas fa-bus', 'Transport Fleet'],
+          ['logistics.html', 'fas fa-truck', 'Fleet Logistics'],
+          ['grievances.html', 'fas fa-exclamation-circle', 'Transit Tickets'],
+          ['../messages.html', 'fas fa-comments', 'Messages'],
+          ['../ai-tools.html', 'fas fa-robot', 'AI Hub'],
+        ],
+      };
+      const existingPaths = new Set(Array.from(nav.querySelectorAll('.nav-link')).map((l) => normalizeLocalPath(l.getAttribute('href'))));
+      const anchor = nav.querySelector('a[href$="profile.html"]');
+      (specialistExtraLinks[activeUserRole] || []).forEach(([href, icon, label]) => {
+        const norm = normalizeLocalPath(href);
+        if (!norm || existingPaths.has(norm)) return;
+        existingPaths.add(norm);
+        const a = document.createElement('a');
+        a.className = 'nav-link';
+        a.href = href;
+        a.innerHTML = `<i class="nav-link-icon ${icon}"></i> <span>${label}</span>`;
+        if (anchor && anchor.parentNode === nav) nav.insertBefore(a, anchor);
+        else nav.appendChild(a);
+      });
+    }
+  }
   document.querySelectorAll('.nav-link').forEach(link => {
     const href = link.getAttribute('href');
     const targetPath = normalizeLocalPath(href);
@@ -757,8 +807,9 @@ function animateAllCounters() {
 /* ─── MODAL SYSTEM ─── */
 function openModal(id) {
   const m = document.getElementById(id);
-  if (m) { 
-    m.classList.add('open'); 
+  if (m) {
+    if (m.style.display === 'none') m.style.display = '';
+    m.classList.add('open');
     document.body.style.overflow = 'hidden';
     setTimeout(() => m.querySelector('input')?.focus(), 100);
   }

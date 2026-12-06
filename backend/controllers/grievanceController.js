@@ -4,6 +4,21 @@ const { logAudit } = require('../services/auditService');
 const { emitDataChange } = require('../utils/realtime');
 const { isSuperAdmin, isAdminUser, isStaffUser, canonicalRole } = require('../middleware/rbac');
 
+const SPECIALIST_CATEGORY_MAP = {
+  accountant: 'fee',
+  librarian: 'library',
+  warden: 'hostel',
+  transport: 'transport',
+};
+
+const getSpecialistCategory = (user) => SPECIALIST_CATEGORY_MAP[canonicalRole(user?.role)] || null;
+
+const canManageGrievance = (user, grievance) => {
+  if (isAdminUser(user)) return true;
+  const scopedCategory = getSpecialistCategory(user);
+  return Boolean(scopedCategory && grievance?.category === scopedCategory);
+};
+
 const createGrievance = asyncHandler(async (req, res) => {
   const { category, subject, description, priority, assignedTo } = req.body;
   const isAnonymous = req.body.isAnonymous !== undefined ? req.body.isAnonymous : Boolean(req.body.anonymous);
@@ -22,14 +37,20 @@ const createGrievance = asyncHandler(async (req, res) => {
     escalationTier: 1,
   });
   logAudit(req, 'create', 'grievance', { resourceId: grievance._id, description: `Grievance raised: ${subject}` });
-  emitDataChange(req, { collegeId: String(req.user.collegeId), roles: ['collegeAdmin'], resource: 'grievances', action: 'created' });
+  emitDataChange(req, { collegeId: String(req.user.collegeId), roles: ['collegeAdmin', 'warden', 'accountant', 'librarian', 'transport'], resource: 'grievances', action: 'created' });
   res.status(201).json({ success: true, grievance, data: grievance });
 });
 
 const getGrievances = asyncHandler(async (req, res) => {
   const { status, category, priority, tier, page = 1, limit = 20 } = req.query;
   const query = { collegeId: req.user.collegeId };
-  if (req.user.role === 'student' || req.user.role === 'parent') query.raisedBy = req.user._id;
+  const role = canonicalRole(req.user.role);
+  const scopedCategory = getSpecialistCategory(req.user);
+  if (role === 'student' || role === 'parent') {
+    query.raisedBy = req.user._id;
+  } else if (scopedCategory) {
+    query.$or = [{ category: scopedCategory }, { raisedBy: req.user._id }];
+  }
   if (status) query.status = status;
   if (category) query.category = category;
   if (priority) query.priority = priority;
@@ -49,7 +70,7 @@ const getGrievanceById = asyncHandler(async (req, res) => {
     .populate('responses.responder', 'name role');
   if (!grievance) return res.status(404).json({ success: false, message: 'Grievance not found' });
 
-  const isStaff = isStaffUser(req.user) || canonicalRole(req.user?.role) === 'warden';
+  const isStaff = isStaffUser(req.user) || canManageGrievance(req.user, grievance);
   
   // Non-staff (students & parents) can strictly only view grievances they themselves raised
   if (!isStaff && String(grievance.raisedBy?._id || grievance.raisedBy) !== String(req.user._id)) {
@@ -82,7 +103,7 @@ const updateGrievance = asyncHandler(async (req, res) => {
   const grievance = await Grievance.findOne({ _id: req.params.id, collegeId: req.user.collegeId });
   if (!grievance) return res.status(404).json({ success: false, message: 'Grievance not found' });
 
-  const isAdmin = isAdminUser(req.user) || canonicalRole(req.user?.role) === 'warden';
+  const isAdmin = canManageGrievance(req.user, grievance);
   const { status, assignedTo, priority, resolution } = req.body;
 
   if (!isAdmin) {
@@ -119,7 +140,7 @@ const escalateGrievance = asyncHandler(async (req, res) => {
   if (!grievance) return res.status(404).json({ success: false, message: 'Grievance not found' });
 
   const isOwner = String(grievance.raisedBy) === String(req.user._id);
-  const isAdmin = isAdminUser(req.user) || canonicalRole(req.user?.role) === 'warden';
+  const isAdmin = canManageGrievance(req.user, grievance);
   if (!isOwner && !isAdmin) {
     return res.status(403).json({ success: false, message: 'Not authorized to escalate this grievance' });
   }
@@ -160,7 +181,7 @@ const addResponse = asyncHandler(async (req, res) => {
   const grievance = await Grievance.findOne({ _id: req.params.id, collegeId: req.user.collegeId });
   if (!grievance) return res.status(404).json({ success: false, message: 'Grievance not found' });
 
-  const isStaff = isStaffUser(req.user) || canonicalRole(req.user?.role) === 'warden';
+  const isStaff = isStaffUser(req.user) || canManageGrievance(req.user, grievance);
   if (!isStaff && String(grievance.raisedBy) !== String(req.user._id)) {
     return res.status(403).json({ success: false, message: 'Not authorized to respond to this grievance' });
   }
@@ -174,7 +195,7 @@ const addResponse = asyncHandler(async (req, res) => {
   grievance.responses.push({ responder: req.user._id, message: message.trim(), isInternal });
   if (grievance.status === 'open' && isStaff) grievance.status = 'in-progress';
   await grievance.save();
-  emitDataChange(req, { collegeId: String(req.user.collegeId), roles: ['collegeAdmin', 'student'], resource: 'grievances', action: 'responded' });
+  emitDataChange(req, { collegeId: String(req.user.collegeId), roles: ['collegeAdmin', 'warden', 'accountant', 'librarian', 'transport', 'student'], resource: 'grievances', action: 'responded' });
   res.json({ success: true, grievance });
 });
 
@@ -192,6 +213,8 @@ const addFeedback = asyncHandler(async (req, res) => {
 
 const getGrievanceStats = asyncHandler(async (req, res) => {
   const query = { collegeId: req.user.collegeId };
+  const scopedCategory = getSpecialistCategory(req.user);
+  if (scopedCategory) query.category = scopedCategory;
   const [statusCounts, categoryCounts, priorityCounts, tierCounts] = await Promise.all([
     Grievance.aggregate([
       { $match: query },
@@ -236,4 +259,6 @@ module.exports = {
   addResponse,
   addFeedback,
   getGrievanceStats,
+  SPECIALIST_CATEGORY_MAP,
+  canManageGrievance,
 };

@@ -14,6 +14,11 @@ const {
   getLiveFleet,
   getMyTransport,
   getMyPass,
+  getPassengersDirectory,
+  verifyBusPass,
+  updateBusPassStatus,
+  getTransportLogs,
+  addTransportLog,
 } = require('../controllers/logisticsController');
 
 const router = express.Router();
@@ -24,6 +29,10 @@ router.use(sameCollege);
 
 // Dedicated fleet & pass routes
 router.get('/live-fleet', authorize(...TRANSPORT_MANAGERS, 'student', 'faculty', 'parent'), getLiveFleet);
+router.get('/passengers-directory', authorize(...TRANSPORT_MANAGERS), getPassengersDirectory);
+router.post('/verify-pass', authorize(...TRANSPORT_MANAGERS, 'faculty'), verifyBusPass);
+router.get('/logs', authorize(...TRANSPORT_MANAGERS), getTransportLogs);
+router.post('/logs', authorize(...TRANSPORT_MANAGERS), addTransportLog);
 router.get('/my-pass', authorize('student'), getMyPass);
 router.get('/my-transport', authorize('student'), getMyTransport);
 
@@ -44,6 +53,10 @@ router.route('/:id')
 // Enrollment & Pass management
 router.post('/:id/enroll', authorize(...TRANSPORT_MANAGERS, 'student'), enrollStudent);
 router.post('/:id/unenroll', authorize(...TRANSPORT_MANAGERS, 'student'), unenrollStudent);
+router.patch('/:id/passes/:passId', authorize(...TRANSPORT_MANAGERS), updateBusPassStatus);
+router.route('/:id/logs')
+  .get(authorize(...TRANSPORT_MANAGERS), getTransportLogs)
+  .post(authorize(...TRANSPORT_MANAGERS), addTransportLog);
 
 // Telemetry & GPS tracking
 router.post('/:id/gps', authorize(...TRANSPORT_MANAGERS, 'faculty'), updateGPSLocation);

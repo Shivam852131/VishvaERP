@@ -1,6 +1,7 @@
 const asyncHandler = require('../middleware/asyncHandler');
 const { Book, LibraryRecord } = require('../models/Library');
 const User = require('../models/User');
+const { Notification } = require('../models/Communication');
 const { logAudit } = require('../services/auditService');
 const { emitDataChange } = require('../utils/realtime');
 const { regexFilter } = require('../utils/parseHelpers');
@@ -51,8 +52,39 @@ const addBook = asyncHandler(async (req, res) => {
   });
 
   logAudit(req, 'create', 'library-book', { resourceId: book._id, description: `Cataloged book: ${book.title}` });
-  emitDataChange(req, { collegeId: String(req.user.collegeId), roles: ['student', 'faculty'], resource: 'library', action: 'created' });
+  emitDataChange(req, { collegeId: String(req.user.collegeId), roles: ['student', 'faculty', 'librarian', 'collegeAdmin'], resource: 'library', action: 'created' });
   res.status(201).json({ success: true, book, data: book });
+});
+
+const bulkImportBooks = asyncHandler(async (req, res) => {
+  const rows = Array.isArray(req.body?.books) ? req.body.books : [];
+  if (!rows.length) return res.status(400).json({ success: false, message: 'Books array is required' });
+  const docs = [];
+  for (const row of rows.slice(0, 500)) {
+    const title = String(row.title || '').trim();
+    const author = String(row.author || '').trim();
+    if (!title || !author) continue;
+    const copies = Math.max(1, Number(row.totalCopies || row.copies || 1));
+    docs.push({
+      collegeId: req.user.collegeId,
+      title,
+      author,
+      isbn: row.isbn ? String(row.isbn).trim() : undefined,
+      barcode: row.barcode ? String(row.barcode).trim() : undefined,
+      publisher: row.publisher || undefined,
+      edition: row.edition || undefined,
+      category: row.category || 'General',
+      subject: row.subject || undefined,
+      totalCopies: copies,
+      availableCopies: copies,
+      location: row.location || undefined,
+    });
+  }
+  if (!docs.length) return res.status(400).json({ success: false, message: 'No valid book rows (title + author) found' });
+  const created = await Book.insertMany(docs, { ordered: false }).catch((e) => e.insertedDocs || []);
+  logAudit(req, 'bulk_create', 'library-book', { description: `Imported ${created.length} books` });
+  emitDataChange(req, { collegeId: String(req.user.collegeId), roles: ['student', 'faculty', 'librarian', 'collegeAdmin'], resource: 'library', action: 'bulk_created' });
+  res.status(201).json({ success: true, count: created.length, books: created });
 });
 
 const getBooks = asyncHandler(async (req, res) => {
@@ -158,28 +190,42 @@ const issueBook = asyncHandler(async (req, res) => {
 
   const book = await Book.findOne({ _id: bookId, collegeId: req.user.collegeId, isActive: true });
   if (!book) return res.status(404).json({ success: false, message: 'Book not found' });
-  if (book.availableCopies <= 0) return res.status(400).json({ success: false, message: 'No copies available for issue' });
 
   const student = await User.findOne({ _id: targetUserId, collegeId: req.user.collegeId }).select('name rollNo email department');
   if (!student) return res.status(404).json({ success: false, message: 'Student not found' });
 
-  const activeIssue = await LibraryRecord.findOne({ bookId: book._id, userId: targetUserId, status: { $in: ['issued', 'overdue', 'reserved'] } });
-  if (activeIssue) return res.status(400).json({ success: false, message: 'Student already has this book issued or reserved' });
+  const activeIssue = await LibraryRecord.findOne({ bookId: book._id, userId: targetUserId, status: { $in: ['issued', 'overdue'] } });
+  if (activeIssue) return res.status(400).json({ success: false, message: 'Student already has this book issued' });
 
+  const activeTotal = await LibraryRecord.countDocuments({ userId: targetUserId, collegeId: req.user.collegeId, status: { $in: ['issued', 'overdue'] } });
+  if (activeTotal >= 5 && !req.body?.overrideLimit) {
+    return res.status(400).json({ success: false, message: 'Maximum active borrowing limit (5 books) reached' });
+  }
+
+  const existingHold = await LibraryRecord.findOne({ bookId: book._id, userId: targetUserId, status: 'reserved' });
   const dueDate = new Date();
-  dueDate.setDate(dueDate.getDate() + parseInt(dueDays));
+  dueDate.setDate(dueDate.getDate() + (parseInt(dueDays, 10) || 14));
 
-  const record = await LibraryRecord.create({
-    collegeId: req.user.collegeId,
-    bookId: book._id,
-    userId: targetUserId,
-    issuedDate: new Date(),
-    dueDate,
-    status: 'issued',
-  });
-
-  book.availableCopies = Math.max(0, book.availableCopies - 1);
-  await book.save();
+  let record;
+  if (existingHold) {
+    existingHold.status = 'issued';
+    existingHold.issuedDate = new Date();
+    existingHold.dueDate = dueDate;
+    existingHold.remarks = 'Issued from reservation hold';
+    record = await existingHold.save();
+  } else {
+    if (book.availableCopies <= 0) return res.status(400).json({ success: false, message: 'No copies available for issue' });
+    record = await LibraryRecord.create({
+      collegeId: req.user.collegeId,
+      bookId: book._id,
+      userId: targetUserId,
+      issuedDate: new Date(),
+      dueDate,
+      status: 'issued',
+    });
+    book.availableCopies = Math.max(0, book.availableCopies - 1);
+    await book.save();
+  }
 
   const populated = await LibraryRecord.findById(record._id)
     .populate('bookId', 'title author isbn category location')
@@ -305,6 +351,40 @@ const returnBook = asyncHandler(async (req, res) => {
   });
 });
 
+const fulfillReservation = asyncHandler(async (req, res) => {
+  const record = await LibraryRecord.findOne({
+    _id: req.params.id,
+    collegeId: req.user.collegeId,
+    status: 'reserved',
+  }).populate('bookId', 'title').populate('userId', 'name rollNo');
+  if (!record) return res.status(404).json({ success: false, message: 'Active reservation not found' });
+  const dueDays = parseInt(req.body?.dueDays, 10) || 14;
+  const dueDate = new Date();
+  dueDate.setDate(dueDate.getDate() + dueDays);
+  record.status = 'issued';
+  record.issuedDate = new Date();
+  record.dueDate = dueDate;
+  record.remarks = 'Reservation fulfilled';
+  await record.save();
+  logAudit(req, 'update', 'library-reservation-fulfilled', { resourceId: record._id, description: `Fulfilled reservation for "${record.bookId?.title}"` });
+  emitDataChange(req, { collegeId: String(req.user.collegeId), roles: ['student', 'faculty', 'librarian', 'collegeAdmin'], resource: 'library', action: 'updated' });
+  res.json({ success: true, message: 'Reservation issued as active loan', record });
+});
+
+const cancelReservation = asyncHandler(async (req, res) => {
+  const query = { _id: req.params.id, collegeId: req.user.collegeId, status: 'reserved' };
+  if (!isAdminOrStaff(req.user)) query.userId = req.user._id;
+  const record = await LibraryRecord.findOne(query);
+  if (!record) return res.status(404).json({ success: false, message: 'Reservation not found' });
+  record.status = 'returned';
+  record.returnDate = new Date();
+  record.remarks = req.body?.reason || 'Reservation cancelled';
+  await record.save();
+  await Book.findByIdAndUpdate(record.bookId, { $inc: { availableCopies: 1 } });
+  logAudit(req, 'update', 'library-reservation-cancelled', { resourceId: record._id, description: 'Cancelled book reservation' });
+  res.json({ success: true, message: 'Reservation cancelled', record });
+});
+
 const payFine = asyncHandler(async (req, res) => {
   const recordId = req.params.id || req.body.recordId || req.body.id;
   const query = await buildLoanScope(req, recordId);
@@ -313,30 +393,90 @@ const payFine = asyncHandler(async (req, res) => {
   if (!record) return res.status(404).json({ success: false, message: 'Record not found' });
   if (!record.fine || record.fine <= 0) return res.status(400).json({ success: false, message: 'No fine pending on this loan' });
 
-  record.finePaid = true;
+  const waive = Boolean(req.body?.waive) && isAdminOrStaff(req.user);
+  if (waive) {
+    record.fine = 0;
+    record.finePaid = true;
+    record.remarks = `${record.remarks || ''} [Fine waived]`.trim();
+  } else {
+    record.finePaid = true;
+  }
   await record.save();
-  logAudit(req, 'update', 'library-fine-paid', { resourceId: record._id, description: `Fine of ₹${record.fine} paid` });
-  res.json({ success: true, message: `Fine of ₹${record.fine} marked as paid`, record, data: record });
+  logAudit(req, 'update', 'library-fine-paid', { resourceId: record._id, description: waive ? 'Overdue fine waived' : `Fine of ₹${record.fine} paid` });
+  res.json({ success: true, message: waive ? 'Fine waived' : `Fine of ₹${record.fine} marked as paid`, record, data: record });
+});
+
+const markBookLost = asyncHandler(async (req, res) => {
+  const record = await LibraryRecord.findOne({ _id: req.params.id, collegeId: req.user.collegeId }).populate('bookId', 'title totalCopies availableCopies');
+  if (!record) return res.status(404).json({ success: false, message: 'Loan record not found' });
+  if (record.status === 'returned' || record.status === 'lost') {
+    return res.status(400).json({ success: false, message: `Loan is already marked as ${record.status}` });
+  }
+  const replacementCost = Math.max(0, Number(req.body?.replacementCost || 500));
+  record.status = 'lost';
+  record.fine = replacementCost;
+  record.finePaid = Boolean(req.body?.finePaid);
+  record.remarks = req.body?.remarks || 'Book marked lost/damaged';
+  await record.save();
+  if (record.bookId) {
+    const newTotal = Math.max(0, Number(record.bookId.totalCopies || 1) - 1);
+    const newAvail = Math.min(newTotal, Number(record.bookId.availableCopies || 0));
+    await Book.findByIdAndUpdate(record.bookId._id, { totalCopies: newTotal, availableCopies: newAvail });
+  }
+  logAudit(req, 'update', 'library-lost', { resourceId: record._id, description: `Marked "${record.bookId?.title}" as lost (Fine: ₹${replacementCost})` });
+  emitDataChange(req, { collegeId: String(req.user.collegeId), roles: ['librarian', 'collegeAdmin', 'student'], resource: 'library', action: 'updated' });
+  res.json({ success: true, message: `Marked lost. Replacement charge: ₹${replacementCost}`, record });
 });
 
 const scanOverdue = asyncHandler(async (req, res) => {
   const now = new Date();
+  const finePerDay = Math.max(1, Number(req.body?.finePerDay) || 10);
   const overdueRecords = await LibraryRecord.find({
     collegeId: req.user.collegeId,
-    status: 'issued',
+    status: { $in: ['issued', 'overdue'] },
     dueDate: { $lt: now },
   });
 
   let updatedCount = 0;
   for (const record of overdueRecords) {
-    const daysLate = Math.ceil((now - record.dueDate) / (1000 * 60 * 60 * 24));
+    const daysLate = Math.max(1, Math.ceil((now - record.dueDate) / (1000 * 60 * 60 * 24)));
     record.status = 'overdue';
-    record.fine = daysLate * 10;
+    record.fine = daysLate * finePerDay;
     await record.save();
     updatedCount++;
   }
 
+  emitDataChange(req, { collegeId: String(req.user.collegeId), roles: ['librarian', 'collegeAdmin'], resource: 'library', action: 'updated' });
   res.json({ success: true, message: `Overdue scan complete. Updated ${updatedCount} records`, updatedCount });
+});
+
+const sendOverdueReminders = asyncHandler(async (req, res) => {
+  const now = new Date();
+  const filter = {
+    collegeId: req.user.collegeId,
+    $or: [{ status: 'overdue' }, { status: 'issued', dueDate: { $lt: now } }],
+  };
+  if (Array.isArray(req.body?.recordIds) && req.body.recordIds.length) {
+    filter._id = { $in: req.body.recordIds };
+  }
+  const overdue = await LibraryRecord.find(filter).populate('bookId', 'title').lean();
+  const notifications = overdue.map((r) => {
+    const daysLate = Math.max(1, Math.ceil((now - new Date(r.dueDate)) / (1000 * 60 * 60 * 24)));
+    const fine = r.fine || daysLate * 10;
+    return {
+      userId: r.userId,
+      collegeId: req.user.collegeId,
+      title: 'Overdue Library Book Reminder',
+      body: `"${r.bookId?.title || 'Library Book'}" is overdue by ${daysLate} day(s). Accrued fine: ₹${fine}. Please return or renew promptly.`,
+      type: 'library',
+      metadata: { recordId: String(r._id), fine },
+    };
+  });
+  if (notifications.length) {
+    await Notification.insertMany(notifications, { ordered: false }).catch(() => {});
+  }
+  logAudit(req, 'bulk_notify', 'library', { description: `Dispatched ${notifications.length} overdue reminders` });
+  res.json({ success: true, sent: notifications.length, message: `Sent ${notifications.length} overdue reminders` });
 });
 
 const getIssueRecords = asyncHandler(async (req, res) => {
@@ -399,33 +539,55 @@ const getMyIssues = asyncHandler(async (req, res) => {
 
 const getLibraryStats = asyncHandler(async (req, res) => {
   const collegeId = req.user.collegeId;
-  const [totalBooks, availableCopies, issuedCount, overdueCount, fineSum, reservedCount] = await Promise.all([
+  const [totalBooks, copiesAgg, issuedCount, overdueCount, lostCount, fineSum, pendingFineSum, reservedCount, categoryAgg, topAgg] = await Promise.all([
     Book.countDocuments({ collegeId, isActive: true }),
     Book.aggregate([
-      { $match: { collegeId: collegeId, isActive: true } },
-      { $group: { _id: null, total: { $sum: '$availableCopies' } } },
+      { $match: { collegeId, isActive: true } },
+      { $group: { _id: null, available: { $sum: '$availableCopies' }, total: { $sum: '$totalCopies' } } },
     ]),
     LibraryRecord.countDocuments({ collegeId, status: 'issued' }),
     LibraryRecord.countDocuments({ collegeId, status: 'overdue' }),
+    LibraryRecord.countDocuments({ collegeId, status: 'lost' }),
     LibraryRecord.aggregate([
-      { $match: { collegeId, status: { $in: ['returned', 'overdue'] } } },
+      { $match: { collegeId, fine: { $gt: 0 }, finePaid: true } },
+      { $group: { _id: null, total: { $sum: '$fine' } } },
+    ]),
+    LibraryRecord.aggregate([
+      { $match: { collegeId, fine: { $gt: 0 }, finePaid: { $ne: true } } },
       { $group: { _id: null, total: { $sum: '$fine' } } },
     ]),
     LibraryRecord.countDocuments({ collegeId, status: 'reserved' }),
+    Book.aggregate([
+      { $match: { collegeId, isActive: true } },
+      { $group: { _id: '$category', count: { $sum: 1 }, copies: { $sum: '$totalCopies' } } },
+    ]),
+    LibraryRecord.aggregate([
+      { $match: { collegeId } },
+      { $group: { _id: '$bookId', count: { $sum: 1 } } },
+      { $sort: { count: -1 } },
+      { $limit: 5 },
+      { $lookup: { from: 'books', localField: '_id', foreignField: '_id', as: 'book' } },
+      { $project: { count: 1, title: { $arrayElemAt: ['$book.title', 0] }, author: { $arrayElemAt: ['$book.author', 0] } } },
+    ]),
   ]);
 
   const stats = {
     totalBooks,
-    availableCopies: availableCopies[0]?.total || 0,
+    totalCopies: copiesAgg[0]?.total || 0,
+    availableCopies: copiesAgg[0]?.available || 0,
     currentlyIssued: issuedCount,
     overdue: overdueCount,
+    lostCount,
     reserved: reservedCount,
+    categoryBreakdown: Object.fromEntries(categoryAgg.map((c) => [c._id || 'General', c.count])),
+    topBorrowed: topAgg.filter((t) => t.title),
   };
 
   // Institution-wide fine revenue is a financial metric - exposed to college
   // administrators, super admins, and librarians (stripped for students/parents/faculty).
   if (isAdminUser(req.user) || canonicalRole(req.user?.role) === 'librarian') {
     stats.totalFineCollected = fineSum[0]?.total || 0;
+    stats.pendingFines = pendingFineSum[0]?.total || 0;
   }
 
   // If student requests, enrich with personal loan statistics
@@ -453,13 +615,55 @@ const getLibraryStats = asyncHandler(async (req, res) => {
   });
 });
 
+const getLibraryBorrowers = asyncHandler(async (req, res) => {
+  const { search = '', role } = req.query;
+  const query = {
+    collegeId: req.user.collegeId,
+    role: role ? String(role) : { $in: ['student', 'faculty'] },
+    isActive: true,
+  };
+  if (String(search).trim()) {
+    const rx = regexFilter(String(search).trim());
+    query.$or = [{ name: rx }, { email: rx }, { rollNo: rx }];
+  }
+  const users = await User.find(query).select('name email role rollNo department semester').sort({ name: 1 }).limit(150).lean();
+  res.json({ success: true, borrowers: users, students: users });
+});
+
 const exportLibraryReport = asyncHandler(async (req, res) => {
   const collegeId = req.user.collegeId;
-  const books = await Book.find({ collegeId, isActive: true }).sort({ title: 1 });
-
-  let csv = 'Book ID,Title,Author,ISBN,Barcode,Category,Subject,Location / Shelf,Total Copies,Available Copies,Currently Issued\n';
   const clean = (str) => `"${String(str || '').replace(/"/g, '""')}"`;
 
+  if (req.query.type === 'circulation') {
+    const issues = await LibraryRecord.find({ collegeId })
+      .populate('bookId', 'title author isbn barcode')
+      .populate('userId', 'name rollNo email department')
+      .sort({ issuedDate: -1 })
+      .lean();
+    let csv = 'Record ID,Book Title,ISBN,Borrower,Roll No,Department,Issued Date,Due Date,Return Date,Status,Fine,Fine Paid\n';
+    issues.forEach((r) => {
+      csv += [
+        clean(r._id),
+        clean(r.bookId?.title || ''),
+        clean(r.bookId?.isbn || ''),
+        clean(r.userId?.name || ''),
+        clean(r.userId?.rollNo || ''),
+        clean(r.userId?.department || ''),
+        r.issuedDate ? new Date(r.issuedDate).toISOString().slice(0, 10) : '',
+        r.dueDate ? new Date(r.dueDate).toISOString().slice(0, 10) : '',
+        r.returnDate ? new Date(r.returnDate).toISOString().slice(0, 10) : '',
+        clean(r.status),
+        r.fine || 0,
+        r.finePaid ? 'Yes' : 'No',
+      ].join(',') + '\n';
+    });
+    res.setHeader('Content-Type', 'text/csv');
+    res.setHeader('Content-Disposition', `attachment; filename=library-circulation-${new Date().toISOString().slice(0, 10)}.csv`);
+    return res.status(200).send(csv);
+  }
+
+  const books = await Book.find({ collegeId, isActive: true }).sort({ title: 1 });
+  let csv = 'Book ID,Title,Author,ISBN,Barcode,Category,Subject,Location / Shelf,Total Copies,Available Copies,Currently Issued\n';
   books.forEach(b => {
     const issued = (b.totalCopies || 1) - (b.availableCopies !== undefined ? b.availableCopies : 1);
     csv += [
@@ -526,6 +730,7 @@ const adminIssueBook = asyncHandler(async (req, res) => {
 
 module.exports = {
   addBook,
+  bulkImportBooks,
   getBooks,
   getBookById,
   getBookByISBN,
@@ -534,12 +739,17 @@ module.exports = {
   issueBook,
   adminIssueBook,
   reserveBook,
+  fulfillReservation,
+  cancelReservation,
   renewBook,
   returnBook,
+  markBookLost,
   payFine,
   scanOverdue,
+  sendOverdueReminders,
   getIssueRecords,
   getMyIssues,
+  getLibraryBorrowers,
   getLibraryStats,
   exportLibraryReport,
 };

@@ -7,7 +7,8 @@ const { emitDataChange } = require('../utils/realtime');
 const { parseSemester, regexFilter } = require('../utils/parseHelpers');
 const { logAudit } = require('../services/auditService');
 const { sendParentNotification } = require('../services/parentNotificationService');
-const { getChildStudentIds, NO_MATCH } = require('../utils/accessControl');
+const { getChildStudentIds, canAccessStudentRecord, NO_MATCH } = require('../utils/accessControl');
+const { Notification } = require('../models/Communication');
 const { canonicalRole, isSuperAdmin } = require('../middleware/rbac');
 const {
   confirmRazorpayPayment,
@@ -150,7 +151,7 @@ async function captureFeePayment(req, fee, payment, payload) {
     description: `Razorpay payment of ₹${paidAmount} verified for fee`,
     metadata: { studentId: fee.studentId, amount: paidAmount, paymentId: payload.razorpayPaymentId },
   });
-  emitDataChange(req, { collegeId: String(req.user.collegeId), roles: ['collegeAdmin', 'superadmin'], resource: 'fees', action: 'paid' });
+  emitDataChange(req, { collegeId: String(req.user.collegeId), roles: ['collegeAdmin', 'superadmin', 'accountant'], resource: 'fees', action: 'paid' });
 
   return { fee, payment };
 }
@@ -293,7 +294,7 @@ const assignFeeStructure = asyncHandler(async (req, res) => {
   await structure.save();
 
   logAudit(req, 'bulk_assign', 'fee', { description: `Assigned fee structure to ${created.length} students`, metadata: { structureId, count: created.length } });
-  emitDataChange(req, { collegeId: String(req.user.collegeId), roles: ['superadmin'], resource: 'fees', action: 'created' });
+  emitDataChange(req, { collegeId: String(req.user.collegeId), roles: ['collegeAdmin', 'superadmin', 'accountant'], resource: 'fees', action: 'created' });
 
   res.status(201).json({ success: true, message: `Fee assigned to ${created.length} students`, count: created.length, fees: created });
 });
@@ -352,7 +353,7 @@ const createFee = asyncHandler(async (req, res) => {
     discountAmount: req.body.discountAmount || 0, discountReason: req.body.discountReason,
   });
 
-  emitDataChange(req, { collegeId: String(req.user.collegeId), roles: ['superadmin'], resource: 'fees', action: 'created' });
+  emitDataChange(req, { collegeId: String(req.user.collegeId), roles: ['collegeAdmin', 'superadmin', 'accountant'], resource: 'fees', action: 'created' });
   logAudit(req, 'create', 'fee', { resourceId: fee._id, description: `Created fee record`, metadata: { studentId, feeType: fee.feeType, amount: fee.amount } });
   res.status(201).json({ success: true, message: 'Fee record created', fee });
 });
@@ -454,7 +455,7 @@ const payFee = asyncHandler(async (req, res) => {
   })();
 
   logAudit(req, 'fee_payment', 'fee', { resourceId: fee._id, description: `Payment of ₹${paymentAmount}`, metadata: { studentId: fee.studentId, amount: paymentAmount } });
-  emitDataChange(req, { collegeId: String(req.user.collegeId), roles: ['superadmin'], resource: 'fees', action: 'paid' });
+  emitDataChange(req, { collegeId: String(req.user.collegeId), roles: ['collegeAdmin', 'superadmin', 'accountant'], resource: 'fees', action: 'paid' });
   res.json({ success: true, message: 'Payment recorded', fee });
 });
 
@@ -805,9 +806,14 @@ const applyDiscount = asyncHandler(async (req, res) => {
   const fee = await Fee.findOne({ _id: req.params.id, collegeId: req.user.collegeId });
   if (!fee) return res.status(404).json({ success: false, message: 'Fee not found' });
   const { discountType, discountValue, discountReason, scholarshipName } = req.body;
-  const discountAmount = discountType === 'percentage' ? Math.round(fee.amount * (discountValue / 100)) : discountType === 'fixed' ? discountValue : 0;
+  const val = Math.max(0, Number(discountValue) || 0);
+  const discountAmount = discountType === 'percentage'
+    ? Math.round(fee.amount * (Math.min(val, 100) / 100))
+    : (discountType === 'fixed' || discountType === 'scholarship')
+      ? val
+      : 0;
   fee.discountType = discountType || 'none';
-  fee.discountValue = discountValue || 0;
+  fee.discountValue = val;
   fee.discountAmount = discountAmount;
   fee.discountReason = discountReason;
   fee.scholarshipName = discountType === 'scholarship' ? scholarshipName : undefined;
@@ -815,6 +821,7 @@ const applyDiscount = asyncHandler(async (req, res) => {
   recalcFeeStatus(fee);
   await fee.save();
   logAudit(req, 'fee_discount', 'fee', { resourceId: fee._id, description: `Discount of ₹${discountAmount} applied` });
+  emitDataChange(req, { collegeId: String(req.user.collegeId), roles: ['collegeAdmin', 'superadmin', 'accountant'], resource: 'fees', action: 'updated' });
   res.json({ success: true, message: 'Discount applied', fee });
 });
 
@@ -974,6 +981,83 @@ const exportFeesCSV = asyncHandler(async (req, res) => {
   res.status(200).send(csv);
 });
 
+const getStudentLedger = asyncHandler(async (req, res) => {
+  const { studentId } = req.params;
+  const allowed = await canAccessStudentRecord(req, studentId);
+  const role = canonicalRole(req.user.role);
+  if (!allowed && !['accountant', 'college_admin', 'super_admin'].includes(role)) {
+    return res.status(403).json({ success: false, message: 'Access denied to student ledger' });
+  }
+  const student = await User.findOne({ _id: studentId, collegeId: req.user.collegeId })
+    .select('name email rollNo department semester phone')
+    .lean();
+  if (!student) return res.status(404).json({ success: false, message: 'Student not found' });
+
+  const fees = await Fee.find({ collegeId: req.user.collegeId, studentId })
+    .populate('feeStructureId', 'name')
+    .sort({ dueDate: -1 })
+    .lean();
+
+  const summary = fees.reduce((acc, f) => {
+    const amt = Number(f.amount || 0);
+    const paid = Number(f.paidAmount || 0);
+    const pending = Math.max(amt - paid, 0);
+    acc.totalInvoiced += amt;
+    acc.totalPaid += paid;
+    acc.totalDiscount += Number(f.discountAmount || 0);
+    acc.totalLateFees += Number(f.totalLateFee || 0);
+    if (f.status === 'waived') acc.totalWaived += amt;
+    else acc.totalPending += pending;
+    if (f.status === 'overdue' || (pending > 0 && f.dueDate && new Date(f.dueDate) < new Date())) {
+      acc.overdueBalance += pending;
+    }
+    return acc;
+  }, { totalInvoiced: 0, totalPaid: 0, totalPending: 0, totalWaived: 0, totalDiscount: 0, totalLateFees: 0, overdueBalance: 0 });
+
+  res.json({ success: true, student, summary, fees });
+});
+
+const sendBulkFeeReminders = asyncHandler(async (req, res) => {
+  const { feeIds, onlyOverdue = false, message } = req.body || {};
+  const filter = { collegeId: req.user.collegeId, status: { $in: onlyOverdue ? ['overdue'] : ['pending', 'partial', 'overdue'] } };
+  if (Array.isArray(feeIds) && feeIds.length) {
+    filter._id = { $in: feeIds };
+    delete filter.status;
+  }
+  const fees = await Fee.find(filter).populate('studentId', 'name email parentId').lean();
+  if (!fees.length) {
+    return res.json({ success: true, sent: 0, message: 'No matching pending/overdue fees found' });
+  }
+
+  const notifications = [];
+  for (const fee of fees) {
+    const studentId = fee.studentId?._id || fee.studentId || fee.userId;
+    if (!studentId) continue;
+    const pending = Math.max(Number(fee.amount || 0) - Number(fee.paidAmount || 0), 0);
+    notifications.push({
+      userId: studentId,
+      collegeId: req.user.collegeId,
+      title: 'Fee Payment Reminder',
+      body: message || `Your ${fee.feeType || 'tuition'} fee of ₹${pending} is pending (due ${fee.dueDate ? new Date(fee.dueDate).toISOString().slice(0, 10) : 'soon'}).`,
+      type: 'fee',
+      metadata: { feeId: String(fee._id), pending },
+    });
+    if (fee.studentId?.parentId) {
+      sendParentNotification(fee.studentId.parentId, 'fees', {
+        studentName: fee.studentId.name,
+        feeType: fee.feeType,
+        amount: pending,
+        dueDate: fee.dueDate ? new Date(fee.dueDate).toISOString().slice(0, 10) : '',
+      }).catch(() => {});
+    }
+  }
+  if (notifications.length) {
+    await Notification.insertMany(notifications, { ordered: false }).catch(() => {});
+  }
+  logAudit(req, 'bulk_notify', 'fee', { description: `Dispatched ${notifications.length} fee payment reminders` });
+  res.json({ success: true, sent: notifications.length, message: `Dispatched ${notifications.length} fee reminders` });
+});
+
 module.exports = {
   createFeeStructure, getFeeStructures, updateFeeStructure, deleteFeeStructure,
   assignFeeStructure,
@@ -983,6 +1067,8 @@ module.exports = {
   applyLateFees, waiveFee, applyDiscount,
   getFeeAnalytics, getFeeSummary,
   getAssignableStudents,
+  getStudentLedger,
+  sendBulkFeeReminders,
   exportFeesCSV,
 };
 
