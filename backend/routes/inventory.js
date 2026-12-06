@@ -5,19 +5,20 @@ const { requireSubscription } = require('../middleware/subscription');
 const { createItem, getItems, getItemById, updateItem, deleteItem, assignItem, addMaintenanceLog, getInventoryStats } = require('../controllers/inventoryController');
 
 const router = express.Router();
+const INVENTORY_MANAGERS = ['collegeAdmin', 'superadmin', 'warden', 'librarian', 'transport', 'accountant'];
 router.use(protect, sameCollege, requireSubscription);
 
 router.route('/')
-  .post(authorize('collegeAdmin', 'superadmin'), createItem)
+  .post(authorize(...INVENTORY_MANAGERS), createItem)
   .get(getItems);
 
-router.get('/stats', authorize('collegeAdmin', 'superadmin'), getInventoryStats);
+router.get('/stats', authorize(...INVENTORY_MANAGERS), getInventoryStats);
 router.route('/:id')
   .get(getItemById)
-  .put(authorize('collegeAdmin', 'superadmin'), updateItem)
+  .put(authorize(...INVENTORY_MANAGERS), updateItem)
   .delete(authorize('collegeAdmin', 'superadmin'), deleteItem);
 
-router.post('/:id/assign', authorize('collegeAdmin', 'superadmin'), assignItem);
-router.post('/:id/maintenance', authorize('collegeAdmin', 'superadmin'), addMaintenanceLog);
+router.post('/:id/assign', authorize(...INVENTORY_MANAGERS), assignItem);
+router.post('/:id/maintenance', authorize(...INVENTORY_MANAGERS), addMaintenanceLog);
 
 module.exports = router;

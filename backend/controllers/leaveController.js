@@ -397,7 +397,7 @@ const getLeaveStats = asyncHandler(async (req, res) => {
   // Active faculty and staff
   const totalStaff = await User.countDocuments({
     collegeId,
-    role: { $in: ['faculty', 'staff'] },
+    role: { $in: ['faculty', 'staff', 'accountant', 'librarian', 'warden', 'transport'] },
     isActive: true,
   });
 
@@ -409,7 +409,7 @@ const getLeaveStats = asyncHandler(async (req, res) => {
   const onLeaveTodayDocs = await Leave.find({
     collegeId,
     status: 'approved',
-    role: { $in: ['faculty', 'staff'] },
+    role: { $in: ['faculty', 'staff', 'accountant', 'librarian', 'warden', 'transport'] },
     startDate: { $lte: todayEnd },
     endDate: { $gte: todayStart },
   }).populate('userId', 'department name');

@@ -102,11 +102,22 @@
       </div>
       <div class="form-grid-2">
         <div class="form-group"><label class="form-label">Department *</label>
-          <select class="form-control" id="fDept" required><option value="">Select Department</option><option>CS</option><option>EC</option><option>ME</option><option>Management</option><option>Mathematics</option><option>Physics</option></select>
+          <select class="form-control" id="fDept" required><option value="">Select Department</option><option>CS</option><option>EC</option><option>ME</option><option>Management</option><option>Mathematics</option><option>Physics</option><option>Administration</option><option>Finance</option><option>Library</option><option>Hostel</option><option>Transport</option></select>
         </div>
-        <div class="form-group"><label class="form-label">Subjects (comma-separated)</label><input class="form-control" id="fSubjects" placeholder="e.g. Data Structures, Algorithms"></div>
+        <div class="form-group"><label class="form-label">Staff Role</label>
+          <select class="form-control" id="fRole">
+            <option value="faculty" selected>Faculty</option>
+            <option value="accountant">Accountant</option>
+            <option value="librarian">Librarian</option>
+            <option value="warden">Warden</option>
+            <option value="transport">Transport Manager</option>
+          </select>
+        </div>
       </div>
-      <div class="form-group"><label class="form-label">Password *</label><input class="form-control" type="password" id="fPass" required placeholder="Min. 8 characters"></div>
+      <div class="form-grid-2">
+        <div class="form-group"><label class="form-label">Subjects (comma-separated)</label><input class="form-control" id="fSubjects" placeholder="e.g. Data Structures, Algorithms"></div>
+        <div class="form-group"><label class="form-label">Password *</label><input class="form-control" type="password" id="fPass" required placeholder="Min. 8 characters"></div>
+      </div>
     </div>
     <div class="modal-footer">
       <button class="btn btn-secondary" onclick="closeModal('addFacultyModal')">Cancel</button>

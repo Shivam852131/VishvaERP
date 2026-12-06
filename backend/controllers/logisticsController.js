@@ -1,10 +1,13 @@
 const asyncHandler = require('../middleware/asyncHandler');
-const { Hostel, Room, Bed, HostelApplication, HostelOutpass, HostelVisitor, MessMenu } = require('../models/Hostel');
+const { Hostel, Room, Bed, HostelApplication, HostelOutpass, HostelVisitor, MessMenu, HostelRollCall } = require('../models/Hostel');
 const TransportRoute = require('../models/Transport');
+const TransportLog = require('../models/TransportLog');
+const Fee = require('../models/Fee');
 const User = require('../models/User');
 const { emitDataChange } = require('../utils/realtime');
 const { logAudit } = require('../services/auditService');
 const { buildUpdate } = require('../utils/safeUpdate');
+const { regexFilter } = require('../utils/parseHelpers');
 const { syncHostelAllocationToMobile, syncHostelDeallocationToMobile } = require('../services/crossPlatformSync');
 
 // Helper to generate unique digital bus pass number
@@ -45,7 +48,7 @@ const addHostel = asyncHandler(async (req, res) => {
   });
 
   logAudit(req, 'create', 'hostel', { resourceId: hostel._id, description: `Added hostel: ${hostel.name}`, metadata: { name: hostel.name } });
-  emitDataChange(req, { collegeId: String(req.user.collegeId), roles: ['collegeAdmin', 'superadmin'], resource: 'hostels', action: 'created' });
+  emitDataChange(req, { collegeId: String(req.user.collegeId), roles: ['collegeAdmin', 'superadmin', 'warden'], resource: 'hostels', action: 'created' });
   res.status(201).json({ success: true, hostel, data: hostel });
 });
 
@@ -86,7 +89,7 @@ const updateHostel = asyncHandler(async (req, res) => {
     { new: true, runValidators: true }
   );
   if (!hostel) return res.status(404).json({ success: false, message: 'Hostel not found' });
-  emitDataChange(req, { collegeId: String(req.user.collegeId), roles: ['collegeAdmin', 'superadmin'], resource: 'hostels', action: 'updated' });
+  emitDataChange(req, { collegeId: String(req.user.collegeId), roles: ['collegeAdmin', 'superadmin', 'warden'], resource: 'hostels', action: 'updated' });
   res.json({ success: true, hostel, data: hostel });
 });
 
@@ -381,7 +384,7 @@ const transferRoom = asyncHandler(async (req, res) => {
     description: `Transferred ${student.name} from Room ${currentRoom?.roomNumber || 'None'} to ${targetRoom.roomNumber}`,
     metadata: { studentId: student._id, fromRoom: currentRoom?.roomNumber, toRoom: targetRoom.roomNumber },
   });
-  emitDataChange(req, { collegeId: String(req.user.collegeId), roles: ['collegeAdmin', 'superadmin', 'student'], resource: 'hostels', action: 'transferred' });
+  emitDataChange(req, { collegeId: String(req.user.collegeId), roles: ['collegeAdmin', 'superadmin', 'warden', 'student'], resource: 'hostels', action: 'transferred' });
 
   res.json({
     success: true,
@@ -419,7 +422,7 @@ const addRoomMaintenance = asyncHandler(async (req, res) => {
   }
   await room.save();
 
-  emitDataChange(req, { collegeId: String(req.user.collegeId), roles: ['collegeAdmin', 'superadmin'], resource: 'hostels', action: 'maintenance-logged' });
+  emitDataChange(req, { collegeId: String(req.user.collegeId), roles: ['collegeAdmin', 'superadmin', 'warden'], resource: 'hostels', action: 'maintenance-logged' });
   res.json({ success: true, message: 'Maintenance record saved', room });
 });
 
@@ -520,7 +523,7 @@ const addRoute = asyncHandler(async (req, res) => {
   });
 
   logAudit(req, 'create', 'transport_route', { resourceId: route._id, description: `Added transport route: ${route.routeName}`, metadata: { routeName: route.routeName } });
-  emitDataChange(req, { collegeId: String(req.user.collegeId), roles: ['collegeAdmin', 'superadmin'], resource: 'transport', action: 'created' });
+  emitDataChange(req, { collegeId: String(req.user.collegeId), roles: ['collegeAdmin', 'superadmin', 'transport'], resource: 'transport', action: 'created' });
   res.status(201).json({ success: true, route, data: route });
 });
 
@@ -552,7 +555,7 @@ const updateRoute = asyncHandler(async (req, res) => {
     { new: true, runValidators: true }
   );
   if (!route) return res.status(404).json({ success: false, message: 'Transport route not found' });
-  emitDataChange(req, { collegeId: String(req.user.collegeId), roles: ['collegeAdmin', 'superadmin'], resource: 'transport', action: 'updated' });
+  emitDataChange(req, { collegeId: String(req.user.collegeId), roles: ['collegeAdmin', 'superadmin', 'transport'], resource: 'transport', action: 'updated' });
   res.json({ success: true, route, data: route });
 });
 
@@ -561,7 +564,7 @@ const updateRoute = asyncHandler(async (req, res) => {
 const deleteRoute = asyncHandler(async (req, res) => {
   const route = await TransportRoute.findOneAndDelete({ _id: req.params.id, collegeId: req.user.collegeId });
   if (!route) return res.status(404).json({ success: false, message: 'Transport route not found' });
-  emitDataChange(req, { collegeId: String(req.user.collegeId), roles: ['collegeAdmin', 'superadmin'], resource: 'transport', action: 'deleted' });
+  emitDataChange(req, { collegeId: String(req.user.collegeId), roles: ['collegeAdmin', 'superadmin', 'transport'], resource: 'transport', action: 'deleted' });
   res.json({ success: true, message: 'Transport route deleted' });
 });
 
@@ -615,6 +618,9 @@ const enrollStudent = asyncHandler(async (req, res) => {
   // Generate Digital Transit Pass
   const passNumber = generateBusPassNumber(route.routeCode);
   const selectedStop = req.body.stopName || (route.stops?.[0]?.stopName) || 'Main Gate';
+  const matchedStop = (route.stops || []).find((s) => String(s.stopName || '').toLowerCase() === String(selectedStop).toLowerCase());
+  const stopFee = Number(matchedStop?.feePerTerm || 0);
+  const shouldBillFee = Boolean(req.body.generateFee) && stopFee > 0;
   const expiryDate = new Date(Date.now() + 180 * 24 * 3600 * 1000); // 6 months term
 
   const passObj = {
@@ -623,7 +629,7 @@ const enrollStudent = asyncHandler(async (req, res) => {
     issueDate: new Date(),
     expiryDate,
     stopName: selectedStop,
-    feePaid: true,
+    feePaid: !shouldBillFee,
     qrCode: `VISHVA-BUS-PASS:${passNumber}:${student._id}:${route.busNumber}`,
     status: 'active',
   };
@@ -631,18 +637,34 @@ const enrollStudent = asyncHandler(async (req, res) => {
   route.passes.push(passObj);
   await route.save();
 
+  let generatedFee = null;
+  if (shouldBillFee) {
+    generatedFee = await Fee.create({
+      collegeId: req.user.collegeId,
+      studentId: student._id,
+      userId: student._id,
+      feeType: 'transport',
+      type: 'transport',
+      amount: stopFee,
+      dueDate: new Date(Date.now() + 30 * 86400000),
+      status: 'pending',
+      remarks: `Transport Pass ${passNumber} (${route.routeName} - ${selectedStop})`,
+    });
+  }
+
   logAudit(req, 'create', 'transport_enrollment', {
     resourceId: route._id,
     description: `Enrolled ${student.name} on ${route.routeName} with pass ${passNumber}`,
     metadata: { studentId: student._id, passNumber, routeName: route.routeName },
   });
-  emitDataChange(req, { collegeId: String(req.user.collegeId), roles: ['collegeAdmin', 'superadmin', 'student'], resource: 'transport', action: 'enrolled' });
+  emitDataChange(req, { collegeId: String(req.user.collegeId), roles: ['collegeAdmin', 'superadmin', 'transport', 'student'], resource: 'transport', action: 'enrolled' });
 
   res.json({
     success: true,
     message: `${student.name || 'Student'} enrolled on ${route.routeName}`,
     route,
     pass: passObj,
+    generatedFee,
   });
 });
 
@@ -677,7 +699,7 @@ const unenrollStudent = asyncHandler(async (req, res) => {
   });
 
   await route.save();
-  emitDataChange(req, { collegeId: String(req.user.collegeId), roles: ['collegeAdmin', 'superadmin', 'student'], resource: 'transport', action: 'unenrolled' });
+  emitDataChange(req, { collegeId: String(req.user.collegeId), roles: ['collegeAdmin', 'superadmin', 'transport', 'student'], resource: 'transport', action: 'unenrolled' });
   res.json({ success: true, message: 'Student unenrolled from transport route', route });
 });
 
@@ -705,7 +727,7 @@ const updateGPSLocation = asyncHandler(async (req, res) => {
 
   emitDataChange(req, {
     collegeId: String(req.user.collegeId),
-    roles: ['student', 'collegeAdmin', 'superadmin'],
+    roles: ['student', 'collegeAdmin', 'superadmin', 'transport'],
     resource: 'transport',
     action: 'gps-updated',
     data: { routeId: route._id, busNumber: route.busNumber, location: route.currentLocation },
@@ -1104,8 +1126,159 @@ const updateMessMenu = asyncHandler(async (req, res) => {
     { $set: { schedule, updatedBy: req.user._id } },
     { upsert: true, new: true, setDefaultsOnInsert: true }
   );
-  emitDataChange(collegeId, 'hostel', 'update', { type: 'mess_menu' });
+  emitDataChange(req, { collegeId: String(collegeId), roles: ['collegeAdmin', 'superadmin', 'warden', 'student'], resource: 'hostel', action: 'mess_menu_updated' });
   res.json({ success: true, message: 'Mess menu updated successfully', menu });
+});
+
+// ── WARDEN & TRANSPORT ADVANCED OPERATIONS ──────────────────────────────────
+
+const getResidentDirectory = asyncHandler(async (req, res) => {
+  const { search = '' } = req.query;
+  const query = { collegeId: req.user.collegeId, role: 'student', isActive: true };
+  if (String(search).trim()) {
+    const rx = regexFilter(String(search).trim());
+    query.$or = [{ name: rx }, { email: rx }, { rollNo: rx }];
+  }
+  const students = await User.find(query).select('name email rollNo department semester phone').sort({ name: 1 }).limit(200).lean();
+  res.json({ success: true, students, residents: students });
+});
+
+const getHostelRollCall = asyncHandler(async (req, res) => {
+  const { hostelId, date } = req.query;
+  const targetDate = String(date || new Date().toISOString().slice(0, 10)).slice(0, 10);
+  const query = { collegeId: req.user.collegeId, date: targetDate };
+  if (hostelId) query.hostelId = hostelId;
+  const sheet = await HostelRollCall.find(query)
+    .populate('hostelId', 'name blockCode')
+    .populate('records.studentId', 'name rollNo department')
+    .populate('markedBy', 'name role')
+    .lean();
+  res.json({ success: true, date: targetDate, rollCalls: sheet, rollCall: sheet[0] || null });
+});
+
+const submitHostelRollCall = asyncHandler(async (req, res) => {
+  const { hostelId, date, records } = req.body || {};
+  if (!hostelId || !Array.isArray(records)) {
+    return res.status(400).json({ success: false, message: 'hostelId and records array are required' });
+  }
+  const hostel = await Hostel.findOne({ _id: hostelId, collegeId: req.user.collegeId }).select('_id name');
+  if (!hostel) return res.status(404).json({ success: false, message: 'Hostel block not found' });
+
+  const targetDate = String(date || new Date().toISOString().slice(0, 10)).slice(0, 10);
+  const cleanRecords = records
+    .filter((r) => r && r.studentId)
+    .map((r) => ({
+      studentId: r.studentId,
+      roomNumber: String(r.roomNumber || ''),
+      status: ['present', 'absent', 'outpass', 'leave'].includes(r.status) ? r.status : 'present',
+      remarks: String(r.remarks || '').trim(),
+    }));
+
+  const doc = await HostelRollCall.findOneAndUpdate(
+    { collegeId: req.user.collegeId, hostelId: hostel._id, date: targetDate },
+    { $set: { markedBy: req.user._id, records: cleanRecords } },
+    { upsert: true, new: true, setDefaultsOnInsert: true }
+  );
+  logAudit(req, 'update', 'hostel_roll_call', { resourceId: doc._id, description: `Submitted hostel roll call for ${hostel.name} (${targetDate})` });
+  emitDataChange(req, { collegeId: String(req.user.collegeId), roles: ['collegeAdmin', 'warden'], resource: 'hostel', action: 'roll_call' });
+  res.json({ success: true, message: `Roll call saved (${cleanRecords.length} residents)`, rollCall: doc });
+});
+
+const getPassengersDirectory = asyncHandler(async (req, res) => {
+  const { search = '' } = req.query;
+  const query = { collegeId: req.user.collegeId, role: 'student', isActive: true };
+  if (String(search).trim()) {
+    const rx = regexFilter(String(search).trim());
+    query.$or = [{ name: rx }, { email: rx }, { rollNo: rx }];
+  }
+  const students = await User.find(query).select('name email rollNo department semester phone').sort({ name: 1 }).limit(200).lean();
+  res.json({ success: true, students, passengers: students });
+});
+
+const verifyBusPass = asyncHandler(async (req, res) => {
+  const raw = String(req.body?.code || req.body?.qrCode || req.body?.passNumber || '').trim();
+  if (!raw) return res.status(400).json({ success: false, message: 'Pass number or QR code is required' });
+  const parts = raw.startsWith('VISHVA-BUS-PASS:') ? raw.split(':') : null;
+  const passNumber = parts ? parts[1] : raw;
+
+  const route = await TransportRoute.findOne({
+    collegeId: req.user.collegeId,
+    $or: [{ 'passes.passNumber': passNumber }, { 'passes.qrCode': raw }],
+  }).populate('passes.studentId', 'name rollNo department email');
+  if (!route) return res.status(404).json({ success: false, valid: false, message: 'Transport pass not found' });
+
+  const pass = route.passes.find((p) => p.passNumber === passNumber || p.qrCode === raw);
+  const notExpired = !pass.expiryDate || new Date(pass.expiryDate) >= new Date();
+  const valid = pass.status === 'active' && notExpired;
+  res.json({
+    success: true,
+    valid,
+    pass,
+    route: { id: route._id, routeName: route.routeName, routeCode: route.routeCode, busNumber: route.busNumber },
+  });
+});
+
+const updateBusPassStatus = asyncHandler(async (req, res) => {
+  const { status, extendDays } = req.body || {};
+  const route = await TransportRoute.findOne({ _id: req.params.id, collegeId: req.user.collegeId });
+  if (!route) return res.status(404).json({ success: false, message: 'Transport route not found' });
+
+  const pass = route.passes.id(req.params.passId) || route.passes.find((p) => p.passNumber === req.params.passId);
+  if (!pass) return res.status(404).json({ success: false, message: 'Bus pass not found' });
+
+  if (status && ['active', 'expired', 'suspended'].includes(status)) {
+    pass.status = status;
+  }
+  if (Number(extendDays) > 0) {
+    const base = pass.expiryDate && new Date(pass.expiryDate) > new Date() ? new Date(pass.expiryDate) : new Date();
+    base.setDate(base.getDate() + Number(extendDays));
+    pass.expiryDate = base;
+    pass.status = 'active';
+  }
+  await route.save();
+  logAudit(req, 'update', 'transport_pass', { resourceId: route._id, description: `Updated bus pass ${pass.passNumber} (${pass.status})` });
+  emitDataChange(req, { collegeId: String(req.user.collegeId), roles: ['collegeAdmin', 'transport', 'student'], resource: 'transport', action: 'pass_updated' });
+  res.json({ success: true, message: `Pass ${pass.passNumber} updated`, pass });
+});
+
+const getTransportLogs = asyncHandler(async (req, res) => {
+  const filter = { collegeId: req.user.collegeId };
+  if (req.params.id) filter.routeId = req.params.id;
+  if (req.query.type) filter.type = String(req.query.type);
+  const logs = await TransportLog.find(filter)
+    .populate('routeId', 'routeName busNumber routeCode')
+    .populate('recordedBy', 'name role')
+    .sort({ date: -1, createdAt: -1 })
+    .limit(100)
+    .lean();
+  res.json({ success: true, logs, total: logs.length });
+});
+
+const addTransportLog = asyncHandler(async (req, res) => {
+  const routeId = req.params.id || req.body?.routeId;
+  const { type, title, details, odometerKm, fuelLiters, cost, status, date } = req.body || {};
+  if (!routeId || !title) {
+    return res.status(400).json({ success: false, message: 'routeId and log title are required' });
+  }
+  const route = await TransportRoute.findOne({ _id: routeId, collegeId: req.user.collegeId }).select('_id routeName busNumber');
+  if (!route) return res.status(404).json({ success: false, message: 'Transport route not found' });
+
+  const log = await TransportLog.create({
+    collegeId: req.user.collegeId,
+    routeId: route._id,
+    type: ['trip', 'maintenance', 'fuel', 'inspection', 'delay'].includes(type) ? type : 'trip',
+    title: String(title).trim(),
+    details: String(details || '').trim(),
+    odometerKm: Number(odometerKm) || 0,
+    fuelLiters: Number(fuelLiters) || 0,
+    cost: Number(cost) || 0,
+    status: ['logged', 'in-progress', 'completed'].includes(status) ? status : 'completed',
+    recordedBy: req.user._id,
+    date: date ? new Date(date) : new Date(),
+  });
+  logAudit(req, 'create', 'transport_log', { resourceId: log._id, description: `${log.type} log added for ${route.busNumber}: ${log.title}` });
+  emitDataChange(req, { collegeId: String(req.user.collegeId), roles: ['collegeAdmin', 'transport'], resource: 'transport', action: 'log_added' });
+  res.status(201).json({ success: true, log });
 });
 
 module.exports = {
@@ -1113,9 +1286,11 @@ module.exports = {
   addHostel, getHostels, getHostelById, updateHostel, deleteHostel,
   // Room
   addRoom, getRooms, updateRoom, deleteRoom, allocateRoom, deallocateRoom, transferRoom, addRoomMaintenance, getMyHostel, applyHostelAdmission, getHostelApplications, reviewHostelApplication, requestHostelOutpass, getHostelOutpasses, reviewHostelOutpass, getMessMenu, updateMessMenu,
+  getResidentDirectory, getHostelRollCall, submitHostelRollCall,
   // Transport
   addRoute, getRoutes, getRouteById, updateRoute, deleteRoute,
   enrollStudent, unenrollStudent, updateGPSLocation, getLiveGPS, getLiveFleet, getMyTransport, getMyPass,
+  getPassengersDirectory, verifyBusPass, updateBusPassStatus, getTransportLogs, addTransportLog,
   // Stats & Export
   getLogisticsStats, exportLogisticsReport,
 };

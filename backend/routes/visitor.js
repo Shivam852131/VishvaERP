@@ -12,6 +12,8 @@ const {
   verifyGatePass,
   checkOutVisitor,
   cancelVisitor,
+  approveVisitor,
+  declineVisitor,
   blacklistVisitor,
   getVisitorStats,
   exportVisitors,
@@ -52,5 +54,7 @@ router.route('/:id')
 router.post('/:id/checkin', authorize(...VISITOR_STAFF), checkInPreRegistered);
 router.post('/:id/checkout', authorize(...VISITOR_STAFF), checkOutVisitor);
 router.post('/:id/cancel', authorize(...VISITOR_STAFF), cancelVisitor);
+router.post('/:id/approve', authorize(...VISITOR_STAFF), approveVisitor);
+router.post('/:id/decline', authorize(...VISITOR_STAFF), declineVisitor);
 
 module.exports = router;

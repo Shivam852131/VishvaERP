@@ -171,8 +171,11 @@ function getPageGuardRoles(path) {
     if (/\/pages\/college-admin\/library\.html$/.test(normalizedPath)) {
       return ['collegeAdmin', 'librarian'];
     }
-    if (/\/pages\/college-admin\/(hostel|grievances|complaints|visitors)\.html$/.test(normalizedPath)) {
+    if (/\/pages\/college-admin\/(hostel|visitors)\.html$/.test(normalizedPath)) {
       return ['collegeAdmin', 'warden'];
+    }
+    if (/\/pages\/college-admin\/(grievances|complaints)\.html$/.test(normalizedPath)) {
+      return ['collegeAdmin', 'accountant', 'librarian', 'warden', 'transport'];
     }
     if (/\/pages\/college-admin\/(transport|logistics)\.html$/.test(normalizedPath)) {
       return ['collegeAdmin', 'transport'];

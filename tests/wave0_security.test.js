@@ -476,8 +476,16 @@ async function runSuite() {
       assert.strictEqual(toWebsiteRole(canonicalRole(r)), r);
     }
 
+    const { isStaffUser } = require('../backend/middleware/rbac');
+    for (const academicRole of ['faculty', 'collegeAdmin', 'superadmin']) {
+      assert.strictEqual(isStaffUser({ role: academicRole }), true, `isStaffUser must include ${academicRole}`);
+    }
+    for (const nonAcademicRole of ['accountant', 'librarian', 'warden', 'transport', 'student', 'parent']) {
+      assert.strictEqual(isStaffUser({ role: nonAcademicRole }), false, `isStaffUser must stay strictly academic (exclude ${nonAcademicRole})`);
+    }
+
     const findAuthorizeLayer = (router, routePath, method = 'get') => {
-      const layer = router.stack.find((l) => l.route && l.route.path === routePath);
+      const layer = router.stack.find((l) => l.route && l.route.path === routePath && (!method || (l.route.methods && l.route.methods[method])));
       assert.ok(layer, `Route ${method.toUpperCase()} ${routePath} must exist`);
       const handles = layer.route.stack.filter((s) => !s.method || s.method === method);
       return handles;
@@ -504,25 +512,82 @@ async function runSuite() {
     assert.strictEqual(checkAccess(findAuthorizeLayer(feeRouter, '/summary', 'get'), 'warden'), 403);
     assert.strictEqual(checkAccess(findAuthorizeLayer(feeRouter, '/bulk', 'post'), 'accountant'), 200);
     assert.strictEqual(checkAccess(findAuthorizeLayer(feeRouter, '/bulk', 'post'), 'student'), 403);
+    assert.strictEqual(checkAccess(findAuthorizeLayer(feeRouter, '/ledger/:studentId', 'get'), 'accountant'), 200);
+    assert.strictEqual(checkAccess(findAuthorizeLayer(feeRouter, '/ledger/:studentId', 'get'), 'librarian'), 403);
+    assert.strictEqual(checkAccess(findAuthorizeLayer(feeRouter, '/bulk-reminder', 'post'), 'accountant'), 200);
+    assert.strictEqual(checkAccess(findAuthorizeLayer(feeRouter, '/bulk-reminder', 'post'), 'transport'), 403);
 
     const hostelRouter = require('../backend/routes/hostel');
     assert.strictEqual(checkAccess(findAuthorizeLayer(hostelRouter, '/allocate', 'post'), 'warden'), 200);
     assert.strictEqual(checkAccess(findAuthorizeLayer(hostelRouter, '/allocate', 'post'), 'accountant'), 403);
     assert.strictEqual(checkAccess(findAuthorizeLayer(hostelRouter, '/outpass/:id', 'patch'), 'warden'), 200);
+    assert.strictEqual(checkAccess(findAuthorizeLayer(hostelRouter, '/residents-directory', 'get'), 'warden'), 200);
+    assert.strictEqual(checkAccess(findAuthorizeLayer(hostelRouter, '/residents-directory', 'get'), 'librarian'), 403);
+    assert.strictEqual(checkAccess(findAuthorizeLayer(hostelRouter, '/roll-call', 'post'), 'warden'), 200);
+    assert.strictEqual(checkAccess(findAuthorizeLayer(hostelRouter, '/roll-call', 'post'), 'student'), 403);
 
     const libraryRouter = require('../backend/routes/library');
     assert.strictEqual(checkAccess(findAuthorizeLayer(libraryRouter, '/books', 'post'), 'librarian'), 200);
     assert.strictEqual(checkAccess(findAuthorizeLayer(libraryRouter, '/books', 'post'), 'warden'), 403);
     assert.strictEqual(checkAccess(findAuthorizeLayer(libraryRouter, '/export', 'get'), 'librarian'), 200);
+    assert.strictEqual(checkAccess(findAuthorizeLayer(libraryRouter, '/borrowers', 'get'), 'librarian'), 200);
+    assert.strictEqual(checkAccess(findAuthorizeLayer(libraryRouter, '/borrowers', 'get'), 'transport'), 403);
+    assert.strictEqual(checkAccess(findAuthorizeLayer(libraryRouter, '/remind-overdue', 'post'), 'librarian'), 200);
+    assert.strictEqual(checkAccess(findAuthorizeLayer(libraryRouter, '/fulfill-reservation/:id', 'post'), 'librarian'), 200);
+    assert.strictEqual(checkAccess(findAuthorizeLayer(libraryRouter, '/lost/:id', 'post'), 'librarian'), 200);
 
     const transportRouter = require('../backend/routes/transport');
     assert.strictEqual(checkAccess(findAuthorizeLayer(transportRouter, '/', 'post'), 'transport'), 200);
     assert.strictEqual(checkAccess(findAuthorizeLayer(transportRouter, '/', 'post'), 'librarian'), 403);
+    assert.strictEqual(checkAccess(findAuthorizeLayer(transportRouter, '/passengers-directory', 'get'), 'transport'), 200);
+    assert.strictEqual(checkAccess(findAuthorizeLayer(transportRouter, '/verify-pass', 'post'), 'transport'), 200);
+    assert.strictEqual(checkAccess(findAuthorizeLayer(transportRouter, '/verify-pass', 'post'), 'accountant'), 403);
+    assert.strictEqual(checkAccess(findAuthorizeLayer(transportRouter, '/logs', 'post'), 'transport'), 200);
+    assert.strictEqual(checkAccess(findAuthorizeLayer(transportRouter, '/logs', 'post'), 'warden'), 403);
 
     const logisticsRouter = require('../backend/routes/logistics');
     assert.strictEqual(checkAccess(findAuthorizeLayer(logisticsRouter, '/export', 'get'), 'transport'), 200);
     assert.strictEqual(checkAccess(findAuthorizeLayer(logisticsRouter, '/export', 'get'), 'warden'), 200);
     assert.strictEqual(checkAccess(findAuthorizeLayer(logisticsRouter, '/export', 'get'), 'student'), 403);
+
+    const visitorRouter = require('../backend/routes/visitor');
+    assert.strictEqual(checkAccess(findAuthorizeLayer(visitorRouter, '/', 'get'), 'warden'), 200);
+    assert.strictEqual(checkAccess(findAuthorizeLayer(visitorRouter, '/', 'get'), 'accountant'), 403);
+    assert.strictEqual(checkAccess(findAuthorizeLayer(visitorRouter, '/:id/approve', 'post'), 'warden'), 200);
+    assert.strictEqual(checkAccess(findAuthorizeLayer(visitorRouter, '/:id/decline', 'post'), 'warden'), 200);
+    assert.strictEqual(checkAccess(findAuthorizeLayer(visitorRouter, '/:id/decline', 'post'), 'librarian'), 403);
+
+    const grievanceRouter = require('../backend/routes/grievance');
+    assert.strictEqual(checkAccess(findAuthorizeLayer(grievanceRouter, '/stats', 'get'), 'warden'), 200);
+    assert.strictEqual(checkAccess(findAuthorizeLayer(grievanceRouter, '/stats', 'get'), 'accountant'), 200);
+    assert.strictEqual(checkAccess(findAuthorizeLayer(grievanceRouter, '/stats', 'get'), 'librarian'), 200);
+    assert.strictEqual(checkAccess(findAuthorizeLayer(grievanceRouter, '/stats', 'get'), 'transport'), 200);
+    assert.strictEqual(checkAccess(findAuthorizeLayer(grievanceRouter, '/stats', 'get'), 'student'), 403);
+
+    const { SPECIALIST_CATEGORY_MAP, canManageGrievance } = require('../backend/controllers/grievanceController');
+    assert.deepStrictEqual(SPECIALIST_CATEGORY_MAP, {
+      accountant: 'fee',
+      librarian: 'library',
+      warden: 'hostel',
+      transport: 'transport',
+    });
+    assert.strictEqual(canManageGrievance({ role: 'warden' }, { category: 'hostel' }), true);
+    assert.strictEqual(canManageGrievance({ role: 'warden' }, { category: 'fee' }), false);
+    assert.strictEqual(canManageGrievance({ role: 'accountant' }, { category: 'fee' }), true);
+    assert.strictEqual(canManageGrievance({ role: 'accountant' }, { category: 'transport' }), false);
+
+    const { dashboardRouter } = require('../backend/routes/dashboard');
+    for (const r of ['accountant', 'librarian', 'warden', 'transport', 'college_admin']) {
+      assert.strictEqual(checkAccess(findAuthorizeLayer(dashboardRouter, '/specialist', 'get'), r), 200);
+    }
+    assert.strictEqual(checkAccess(findAuthorizeLayer(dashboardRouter, '/specialist', 'get'), 'student'), 403);
+    assert.strictEqual(checkAccess(findAuthorizeLayer(dashboardRouter, '/specialist', 'get'), 'faculty'), 403);
+
+    const inventoryRouter = require('../backend/routes/inventory');
+    for (const r of ['accountant', 'librarian', 'warden', 'transport']) {
+      assert.strictEqual(checkAccess(findAuthorizeLayer(inventoryRouter, '/stats', 'get'), r), 200);
+    }
+    assert.strictEqual(checkAccess(findAuthorizeLayer(inventoryRouter, '/stats', 'get'), 'student'), 403);
 
     const adminUsersSrc = fs.readFileSync(path.resolve(__dirname, '../backend/routes/adminUsers.js'), 'utf8');
     const collegeAdminSrc = fs.readFileSync(path.resolve(__dirname, '../backend/controllers/collegeAdminController.js'), 'utf8');

@@ -2,11 +2,19 @@ const express = require('express');
 const mongoose = require('mongoose');
 const asyncHandler = require('../middleware/asyncHandler');
 const { protect } = require('../middleware/auth');
-const { authorize, requireCollegeAccess, collegeFilter, isSuperAdmin } = require('../middleware/rbac');
+const { authorize, requireCollegeAccess, collegeFilter, isSuperAdmin, canonicalRole } = require('../middleware/rbac');
 const Attendance = require('../models/Attendance');
 const Course = require('../models/Course');
 const College = require('../models/College');
 const Fee = require('../models/Fee');
+const FeeStructure = require('../models/FeeStructure');
+const { Hostel, Room, HostelApplication, HostelOutpass } = require('../models/Hostel');
+const TransportRoute = require('../models/Transport');
+const TransportLog = require('../models/TransportLog');
+const Visitor = require('../models/Visitor');
+const Grievance = require('../models/Grievance');
+const { FeePayment } = require('../models/PaymentUnified');
+const { GatePass } = require('../models/CampusExtension');
 const Result = require('../models/Result');
 const Timetable = require('../models/Timetable');
 const { Assignment, Submission } = require('../models/Assignment');
@@ -214,6 +222,106 @@ dashboardRouter.get('/parent', authorize('parent'), asyncHandler(async (req, res
 
 dashboardRouter.get('/admin', authorize('college_admin', 'super_admin'), asyncHandler(async (req, res) => {
   res.json(await buildAdminDashboard(req));
+}));
+
+dashboardRouter.get('/specialist', authorize('accountant', 'librarian', 'warden', 'transport', 'college_admin', 'super_admin'), asyncHandler(async (req, res) => {
+  const cf = collegeFilter(req);
+  const callerCanon = canonicalRole(req.user.role);
+  const requested = canonicalRole(req.query.role || '');
+  const role = (['college_admin', 'super_admin'].includes(callerCanon) && ['accountant', 'librarian', 'warden', 'transport'].includes(requested))
+    ? requested
+    : callerCanon;
+
+  if (role === 'accountant') {
+    const [fees, structures, recentPayments, openFeeTickets] = await Promise.all([
+      Fee.find(cf).select('amount paidAmount status feeType dueDate discountAmount').lean(),
+      FeeStructure.countDocuments({ ...cf, status: 'active' }),
+      FeePayment.find(cf).sort({ createdAt: -1 }).limit(8).lean(),
+      Grievance.countDocuments({ ...cf, category: 'fee', status: { $in: ['open', 'in-progress', 'under-review'] } }),
+    ]);
+    const now = new Date();
+    let invoiced = 0; let collected = 0; let pending = 0; let overdue = 0; let overdueCount = 0;
+    const byType = {};
+    for (const f of fees) {
+      const amt = Number(f.amount || 0);
+      const paid = Number(f.paidAmount || 0);
+      const rem = f.status === 'waived' ? 0 : Math.max(amt - paid, 0);
+      invoiced += amt;
+      collected += paid;
+      pending += rem;
+      if (f.status === 'overdue' || (rem > 0 && f.dueDate && new Date(f.dueDate) < now)) {
+        overdue += rem;
+        overdueCount++;
+      }
+      const key = f.feeType || 'other';
+      byType[key] = (byType[key] || 0) + amt;
+    }
+    return res.json({
+      success: true,
+      role,
+      kpis: { invoiced, collected, pending, overdue, overdueCount, activeStructures: structures, openFeeTickets, collectionRate: invoiced ? Math.round((collected / invoiced) * 100) : 0 },
+      byType,
+      recentPayments,
+    });
+  }
+
+  if (role === 'librarian') {
+    const [books, issues, openLibTickets] = await Promise.all([
+      Book.find({ ...cf, isActive: true }).select('title category totalCopies availableCopies').lean(),
+      LibraryRecord.find(cf).populate('bookId', 'title').populate('userId', 'name rollNo').sort({ issuedDate: -1 }).limit(200).lean(),
+      Grievance.countDocuments({ ...cf, category: 'library', status: { $in: ['open', 'in-progress', 'under-review'] } }),
+    ]);
+    const now = new Date();
+    const totalCopies = books.reduce((s, b) => s + Number(b.totalCopies || 1), 0);
+    const availableCopies = books.reduce((s, b) => s + Number(b.availableCopies || 0), 0);
+    const activeLoans = issues.filter((r) => r.status === 'issued' || r.status === 'overdue').length;
+    const overdueCount = issues.filter((r) => r.status === 'overdue' || (r.status === 'issued' && r.dueDate && new Date(r.dueDate) < now)).length;
+    const reservations = issues.filter((r) => r.status === 'reserved').length;
+    const fineCollected = issues.filter((r) => r.finePaid).reduce((s, r) => s + Number(r.fine || 0), 0);
+    const finePending = issues.filter((r) => !r.finePaid && Number(r.fine || 0) > 0).reduce((s, r) => s + Number(r.fine || 0), 0);
+    return res.json({
+      success: true,
+      role,
+      kpis: { totalTitles: books.length, totalCopies, availableCopies, activeLoans, overdueCount, reservations, fineCollected, finePending, openLibTickets },
+      recentIssues: issues.slice(0, 8),
+    });
+  }
+
+  if (role === 'warden') {
+    const [hostels, rooms, pendingApps, pendingOutpasses, pendingMobPasses, visitorsInside, openHostelTickets] = await Promise.all([
+      Hostel.countDocuments({ ...cf, isActive: true }),
+      Room.find(cf).select('capacity occupants status').lean(),
+      HostelApplication.countDocuments({ ...cf, status: 'pending' }),
+      HostelOutpass.countDocuments({ ...cf, status: 'pending' }),
+      GatePass.countDocuments({ ...cf, status: 'pending' }),
+      Visitor.countDocuments({ ...cf, status: 'checked-in' }),
+      Grievance.countDocuments({ ...cf, category: 'hostel', status: { $in: ['open', 'in-progress', 'under-review'] } }),
+    ]);
+    const totalBeds = rooms.reduce((s, r) => s + Number(r.capacity || 0), 0);
+    const occupiedBeds = rooms.reduce((s, r) => s + (r.occupants ? r.occupants.length : 0), 0);
+    const maintenanceRooms = rooms.filter((r) => r.status === 'maintenance').length;
+    return res.json({
+      success: true,
+      role,
+      kpis: { hostels, totalRooms: rooms.length, totalBeds, occupiedBeds, vacantBeds: Math.max(0, totalBeds - occupiedBeds), maintenanceRooms, pendingApps, pendingOutpasses: pendingOutpasses + pendingMobPasses, visitorsInside, openHostelTickets },
+    });
+  }
+
+  const [routes, recentLogs, openTransportTickets] = await Promise.all([
+    TransportRoute.find(cf).select('routeName busNumber capacity enrolledStudents passes currentLocation isActive').lean(),
+    TransportLog.find(cf).populate('routeId', 'routeName busNumber').sort({ date: -1 }).limit(8).lean(),
+    Grievance.countDocuments({ ...cf, category: 'transport', status: { $in: ['open', 'in-progress', 'under-review'] } }),
+  ]);
+  const totalCapacity = routes.reduce((s, r) => s + Number(r.capacity || 0), 0);
+  const totalCommuters = routes.reduce((s, r) => s + (r.enrolledStudents ? r.enrolledStudents.length : 0), 0);
+  const activePasses = routes.reduce((s, r) => s + (r.passes || []).filter((p) => p.status === 'active').length, 0);
+  const liveFleet = routes.filter((r) => r.currentLocation?.isLive).length;
+  return res.json({
+    success: true,
+    role: 'transport',
+    kpis: { totalRoutes: routes.length, activeRoutes: routes.filter((r) => r.isActive).length, totalCapacity, totalCommuters, activePasses, liveFleet, openTransportTickets },
+    recentLogs,
+  });
 }));
 
 // ── Analytics Router (/api/analytics/*) ─────────────────────────────────────

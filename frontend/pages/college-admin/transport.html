@@ -111,7 +111,7 @@
 </div>
 
 <!-- ADD ROUTE MODAL -->
-<div class="modal-backdrop" id="addRouteModal" style="display:none">
+<div class="modal-backdrop" id="addRouteModal">
   <div class="modal">
     <div class="modal-header"><div class="modal-title">Add Transport Route</div><button class="modal-close" onclick="closeModal('addRouteModal')"><i class="fas fa-times"></i></button></div>
     <div class="modal-body">
@@ -137,7 +137,7 @@
 </div>
 
 <!-- GPS TELEMETRY SIMULATOR MODAL -->
-<div class="modal-backdrop" id="gpsModal" style="display:none">
+<div class="modal-backdrop" id="gpsModal">
   <div class="modal" style="max-width:480px">
     <div class="modal-header"><div class="modal-title">Update Live GPS Coordinates</div><button class="modal-close" onclick="closeModal('gpsModal')"><i class="fas fa-times"></i></button></div>
     <div class="modal-body">
@@ -303,6 +303,7 @@ function exportTransportCSV() {
 }
 </script>
   <script src="../../js/ui-text.js"></script>
+  <script src="../../live/specialist-consoles.js"></script>
   <script src="../../js/portal-branding.js"></script>
 </body>
 </html>

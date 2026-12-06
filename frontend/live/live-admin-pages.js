@@ -4322,6 +4322,7 @@
 
     window.submitFaculty = async function submitFaculty() {
       const button = byId('addFacultyBtn');
+      const role = byId('fRole')?.value || 'faculty';
       const payload = {
         name: byId('fName')?.value.trim(),
         email: byId('fEmail')?.value.trim(),
@@ -4329,6 +4330,8 @@
         password: byId('fPass')?.value,
         designation: byId('fDesig')?.value.trim(),
         fPhone: byId('fPhone')?.value.trim(),
+        phone: byId('fPhone')?.value.trim(),
+        role,
       };
       if (!payload.name || !payload.email || !payload.department || !payload.password) {
         window.showToast?.('Fill all required fields', 'error');
@@ -4336,11 +4339,13 @@
       }
       window.setLoading?.(button, true);
       try {
-        await window.api.request('/college-admin/add-faculty', { method: 'POST', body: JSON.stringify(payload) });
+        const endpoint = role === 'faculty' ? '/college-admin/add-faculty' : '/college-admin/users';
+        await window.api.request(endpoint, { method: 'POST', body: JSON.stringify(payload) });
         qa('#addFacultyModal input').forEach((input) => { input.value = ''; });
         if (byId('fDept')) byId('fDept').value = '';
+        if (byId('fRole')) byId('fRole').value = 'faculty';
         window.closeModal?.('addFacultyModal');
-        window.showToast?.('Faculty member added', 'success');
+        window.showToast?.(role === 'faculty' ? 'Faculty member added' : `Staff account (${role}) created`, 'success');
         await loadFaculty();
       } finally {
         window.setLoading?.(button, false);
@@ -4741,7 +4746,7 @@
     const collectModal = byId('collectOnlineModal');
     if (collectModal) {
       const observer = new MutationObserver(() => {
-        if (collectModal.style.display !== 'none' && collectModal.classList.contains('active')) {
+        if (collectModal.style.display !== 'none' && (collectModal.classList.contains('open') || collectModal.classList.contains('active'))) {
           populateCollectSelect();
         }
       });
@@ -4752,9 +4757,19 @@
     if (exportBtn) exportBtn.onclick = function exportFees() {
       window.api.openProtectedDownload('/api/fees/export').catch((err) => window.showToast?.(err.message || 'Export failed', 'error'));
     };
-    if (reminderBtn) reminderBtn.onclick = function remindPending() {
-      const count = fees.filter((item) => item.status !== 'paid').length;
-      window.showToast?.(`${count} fee reminders dispatched to students and parents via SMS & portal notice`, 'success');
+    if (reminderBtn) reminderBtn.onclick = async function remindPending() {
+      reminderBtn.disabled = true;
+      try {
+        const res = await window.api.request('/fees/bulk-reminder', {
+          method: 'POST',
+          body: JSON.stringify({ onlyOverdue: currentView === 'overdue' }),
+        });
+        window.showToast?.(res.message || `${res.sent || 0} fee reminders dispatched`, 'success');
+      } catch (err) {
+        window.showToast?.(err.message || 'Failed to dispatch reminders', 'error');
+      } finally {
+        reminderBtn.disabled = false;
+      }
     };
 
     let feeAssignStructures = [];
@@ -6105,9 +6120,11 @@
     }
 
     async function loadLogistics() {
+      const meRole = window.normalizeWebsiteRole ? window.normalizeWebsiteRole(window.api.getUser()?.role) : '';
+      const canReadHostels = ['collegeAdmin', 'superadmin', 'warden'].includes(meRole);
       const [routeRes, hostelRes] = await Promise.all([
         window.api.request('/logistics/transport', { silent: true }),
-        window.api.request('/logistics/hostels', { silent: true }),
+        canReadHostels ? window.api.request('/logistics/hostels', { silent: true }) : Promise.resolve({ hostels: [], rooms: [] }),
       ]);
       routes = routeRes.routes || [];
       hostels = hostelRes.hostels || [];

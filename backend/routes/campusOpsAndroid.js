@@ -3,7 +3,8 @@ const express = require('express');
 const asyncHandler = require('../middleware/asyncHandler');
 const { protect } = require('../middleware/auth');
 const { authorize, requireCollegeAccess, collegeFilter, canonicalRole, isSuperAdmin } = require('../middleware/rbac');
-const { Hostel } = require('../models/Hostel');
+const { Hostel, Room } = require('../models/Hostel');
+const TransportRoute = require('../models/Transport');
 const User = require('../models/User');
 const { Notification } = require('../models/Communication');
 const {
@@ -100,22 +101,43 @@ hostelExtRouter.post('/allocations/:id/deallocate', authorize(...HOSTEL_MANAGER_
 
 hostelExtRouter.get('/stats', authorize(...HOSTEL_MANAGER_ROLES), asyncHandler(async (req, res) => {
   const cf = collegeFilter(req);
-  const [totalHostels, activeAllocations] = await Promise.all([
-    Hostel.countDocuments(cf),
+  const [hostels, rooms, activeAllocations] = await Promise.all([
+    Hostel.find(cf).lean(),
+    Room.find(cf).select('capacity occupants status').lean(),
     HostelAllocationAndroid.countDocuments({ ...cf, status: { $in: ['allocated', 'active'] } }),
   ]);
-  return res.json({ total_hostels: totalHostels, active_allocations: activeAllocations });
+  const totalRooms = rooms.length || hostels.reduce((s, h) => s + Number(h.totalRooms || 0), 0);
+  const totalBeds = rooms.reduce((s, r) => s + Number(r.capacity || 0), 0);
+  const roomOccupants = rooms.reduce((s, r) => s + (r.occupants ? r.occupants.length : 0), 0);
+  const occupiedBeds = Math.max(roomOccupants, activeAllocations);
+  return res.json({
+    total_hostels: hostels.length,
+    total_rooms: totalRooms,
+    total_beds: totalBeds,
+    occupied_beds: occupiedBeds,
+    active_allocations: occupiedBeds,
+  });
 }));
 
 const transportExtRouter = express.Router();
 
 transportExtRouter.get('/stats', asyncHandler(async (req, res) => {
   const cf = collegeFilter(req);
-  const [routes, totalEnrolled] = await Promise.all([
+  const [mobRoutes, webRoutes, mobEnrolled] = await Promise.all([
     TransportRouteAndroid.find(cf).lean(),
+    TransportRoute.find(cf).select('capacity enrolledStudents currentLocation').lean(),
     TransportEnrollment.countDocuments({ ...cf, status: 'active' }),
   ]);
-  return res.json({ total_routes: routes.length, total_enrolled: totalEnrolled });
+  const webEnrolled = webRoutes.reduce((s, r) => s + (r.enrolledStudents ? r.enrolledStudents.length : 0), 0);
+  const totalEnrolled = Math.max(mobEnrolled, webEnrolled);
+  const totalCapacity = mobRoutes.reduce((s, r) => s + Number(r.capacity || 40), 0)
+    || webRoutes.reduce((s, r) => s + Number(r.capacity || 40), 0);
+  return res.json({
+    total_routes: mobRoutes.length || webRoutes.length,
+    total_enrolled: totalEnrolled,
+    total_capacity: totalCapacity,
+    active_live_buses: webRoutes.filter((r) => r.currentLocation?.isLive).length,
+  });
 }));
 
 transportExtRouter.get('/routes', asyncHandler(async (req, res) => {
@@ -167,18 +189,100 @@ transportExtRouter.get('/my-route', asyncHandler(async (req, res) => {
   });
 }));
 
+transportExtRouter.get('/routes/:id/students', authorize(...TRANSPORT_MANAGER_ROLES), asyncHandler(async (req, res) => {
+  const rid = oid(req.params.id);
+  const cf = collegeFilter(req);
+  const enrs = await TransportEnrollment.find({ routeId: rid, status: 'active', ...cf }).lean();
+  const sids = enrs.map((e) => e.studentId).filter(Boolean);
+  const webRoute = await TransportRoute.findOne({ _id: rid, ...cf })
+    .populate('enrolledStudents', 'name email rollNo department phone')
+    .lean();
+  if (webRoute && (webRoute.enrolledStudents || []).length) {
+    const passMap = new Map((webRoute.passes || []).map((p) => [String(p.studentId), p]));
+    const students = webRoute.enrolledStudents.map((s) => ({
+      id: String(s._id),
+      studentId: String(s._id),
+      name: s.name || 'Student',
+      email: s.email || '',
+      rollNo: s.rollNo || '',
+      department: s.department || '',
+      stopName: passMap.get(String(s._id))?.stopName || '',
+      passNumber: passMap.get(String(s._id))?.passNumber || '',
+      passStatus: passMap.get(String(s._id))?.status || 'active',
+    }));
+    return sendList(res, req, students, students.length, 'students');
+  }
+  const users = sids.length ? await User.find({ _id: { $in: bothForms(sids) }, ...cf }).select('name email rollNo department').lean() : [];
+  const uMap = new Map(users.map((u) => [String(u._id), u]));
+  const mapped = enrs.map((e) => {
+    const u = uMap.get(String(e.studentId)) || {};
+    return {
+      id: String(e._id),
+      studentId: String(e.studentId),
+      name: u.name || 'Commuter',
+      email: u.email || '',
+      rollNo: u.rollNo || '',
+      department: u.department || '',
+      stopName: e.stopName || '',
+      passStatus: e.status || 'active',
+    };
+  });
+  return sendList(res, req, mapped, mapped.length, 'students');
+}));
+
+transportExtRouter.post('/routes/:id/broadcast', authorize(...TRANSPORT_MANAGER_ROLES), asyncHandler(async (req, res) => {
+  const rid = oid(req.params.id);
+  const cf = collegeFilter(req);
+  const message = String(req.body?.message || req.body?.body || '').trim();
+  if (!message) return sendErr(res, req, 'Broadcast message is required.', 400);
+  const route = (await TransportRouteAndroid.findOne({ _id: rid, ...cf }).lean())
+    || (await TransportRoute.findOne({ _id: rid, ...cf }).lean());
+  if (!route) return sendErr(res, req, 'Route not found.', 404);
+
+  const enrs = await TransportEnrollment.find({ routeId: rid, status: 'active', ...cf }).select('studentId').lean();
+  const recipientIds = new Set([
+    ...enrs.map((e) => String(e.studentId)),
+    ...((route.enrolledStudents || []).map((s) => String(s))),
+  ]);
+  const notifications = Array.from(recipientIds).filter(Boolean).map((uid) => ({
+    userId: uid,
+    collegeId: oid(req.collegeId || req.user.collegeId),
+    title: `Transport Alert: ${route.name || route.routeName || 'Bus Route'}`,
+    body: message,
+    type: 'transport',
+    metadata: { routeId: String(rid), delayMinutes: req.body?.delayMinutes || null },
+  }));
+  if (notifications.length) {
+    await Notification.insertMany(notifications, { ordered: false }).catch(() => {});
+  }
+  if (req.io) {
+    req.io.to(`college:${req.collegeId || req.user.collegeId}`).emit('transport:delay_broadcast', {
+      routeId: String(rid),
+      routeName: route.name || route.routeName || '',
+      message,
+    });
+  }
+  return res.json({ ok: true, sent: notifications.length, message: `Alert dispatched to ${notifications.length} commuter(s)` });
+}));
+
 transportExtRouter.post('/enroll', asyncHandler(async (req, res) => {
   const rid = oid(req.body?.routeId || req.body?.route_id);
   if (!rid) return sendErr(res, req, 'routeId is required.', 400);
   const cf = collegeFilter(req);
   const route = await TransportRouteAndroid.findOne({ _id: rid, ...cf }).lean();
   if (!route) return sendErr(res, req, 'Route not found.', 404);
-  const existing = await TransportEnrollment.findOne({ studentId: { $in: bothForms([req.user._id]) }, routeId: rid, status: 'active', ...cf });
+  const canon = canonicalRole(req.user.role);
+  const canAssignOthers = TRANSPORT_MANAGER_ROLES.includes(canon);
+  const targetStudentId = canAssignOthers && (req.body?.studentId || req.body?.student_id)
+    ? oid(req.body.studentId || req.body.student_id)
+    : req.user._id;
+  if (!targetStudentId) return sendErr(res, req, 'Valid studentId is required.', 400);
+  const existing = await TransportEnrollment.findOne({ studentId: { $in: bothForms([targetStudentId]) }, routeId: rid, status: 'active', ...cf });
   if (existing) return sendErr(res, req, 'Already enrolled', 400);
   const enr = await TransportEnrollment.create({
     collegeId: oid(req.collegeId || req.user.collegeId),
     routeId: rid,
-    studentId: req.user._id,
+    studentId: targetStudentId,
     stopName: req.body?.stopName || '',
     status: 'active',
   });
@@ -187,8 +291,13 @@ transportExtRouter.post('/enroll', asyncHandler(async (req, res) => {
 
 transportExtRouter.post('/deenroll/:routeId', asyncHandler(async (req, res) => {
   const rid = oid(req.params.routeId);
+  const canon = canonicalRole(req.user.role);
+  const canManage = TRANSPORT_MANAGER_ROLES.includes(canon);
+  const targetStudentId = canManage && (req.body?.studentId || req.body?.student_id)
+    ? oid(req.body.studentId || req.body.student_id)
+    : req.user._id;
   const upd = await TransportEnrollment.updateOne(
-    { routeId: rid, studentId: { $in: bothForms([req.user._id]) }, status: 'active', ...collegeFilter(req) },
+    { routeId: rid, studentId: { $in: bothForms([targetStudentId]) }, status: 'active', ...collegeFilter(req) },
     { $set: { status: 'cancelled' } }
   );
   if (!upd.matchedCount) return sendErr(res, req, 'Enrollment not found', 404);

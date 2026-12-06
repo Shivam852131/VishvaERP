@@ -1113,7 +1113,7 @@ textarea.form-control { resize: vertical; min-height: 90px; }
   padding: 20px;
 }
 .modal-backdrop.open { 
-  display: flex; 
+  display: flex !important; 
   animation: fadeIn 0.2s ease;
 }
 

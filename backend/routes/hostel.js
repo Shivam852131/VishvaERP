@@ -24,6 +24,9 @@ const {
   reviewHostelOutpass,
   getMessMenu,
   updateMessMenu,
+  getResidentDirectory,
+  getHostelRollCall,
+  submitHostelRollCall,
 } = require('../controllers/logisticsController');
 
 const router = express.Router();
@@ -31,6 +34,12 @@ const HOSTEL_MANAGERS = ['collegeAdmin', 'superadmin', 'warden'];
 
 router.use(protect);
 router.use(sameCollege);
+
+// Resident directory & Night Roll Call
+router.get('/residents-directory', authorize(...HOSTEL_MANAGERS), getResidentDirectory);
+router.route('/roll-call')
+  .get(authorize(...HOSTEL_MANAGERS), getHostelRollCall)
+  .post(authorize(...HOSTEL_MANAGERS), submitHostelRollCall);
 
 // Dynamic Mess Menu
 router.route('/mess-menu')

@@ -4,6 +4,7 @@ const { authorize, sameCollege } = require('../middleware/rbac');
 const { requireSubscription } = require('../middleware/subscription');
 const {
   addBook,
+  bulkImportBooks,
   getBooks,
   getBookById,
   getBookByISBN,
@@ -12,12 +13,17 @@ const {
   issueBook,
   adminIssueBook,
   reserveBook,
+  fulfillReservation,
+  cancelReservation,
   renewBook,
   returnBook,
+  markBookLost,
   payFine,
   scanOverdue,
+  sendOverdueReminders,
   getIssueRecords,
   getMyIssues,
+  getLibraryBorrowers,
   getLibraryStats,
   exportLibraryReport,
 } = require('../controllers/libraryController');
@@ -35,6 +41,9 @@ router.route('/')
   .get(getBooks)
   .post(authorize(...LIBRARY_MANAGERS), addBook);
 
+router.post('/bulk', authorize(...LIBRARY_MANAGERS), bulkImportBooks);
+router.post('/books/bulk', authorize(...LIBRARY_MANAGERS), bulkImportBooks);
+router.get('/borrowers', authorize(...LIBRARY_MANAGERS, 'faculty'), getLibraryBorrowers);
 router.get('/books/mine', getMyIssues);
 router.get('/books/isbn/:isbn', getBookByISBN);
 router.get('/isbn/:isbn', getBookByISBN);
@@ -51,6 +60,8 @@ router.post('/books/:id/issue', authorize(...LIBRARY_MANAGERS, 'faculty', 'stude
 
 router.post('/reserve', authorize(...LIBRARY_MANAGERS, 'faculty', 'student'), reserveBook);
 router.post('/books/:id/reserve', authorize(...LIBRARY_MANAGERS, 'faculty', 'student'), reserveBook);
+router.post('/fulfill-reservation/:id', authorize(...LIBRARY_MANAGERS, 'faculty'), fulfillReservation);
+router.post('/cancel-reservation/:id', authorize(...LIBRARY_MANAGERS, 'faculty', 'student'), cancelReservation);
 
 // Renew / return are limited to the borrower (students and their parents),
 // library staff (librarian / faculty) and administrators. Without a role gate and an
@@ -61,9 +72,11 @@ router.post('/renew', authorize(...LIBRARY_MANAGERS, 'faculty', 'student', 'pare
 
 router.post('/return/:id', authorize(...LIBRARY_MANAGERS, 'faculty', 'student', 'parent'), returnBook);
 router.post('/return', authorize(...LIBRARY_MANAGERS, 'faculty', 'student', 'parent'), returnBook);
+router.post('/lost/:id', authorize(...LIBRARY_MANAGERS), markBookLost);
 
 router.post('/pay-fine/:id', authorize(...LIBRARY_MANAGERS, 'student', 'parent'), payFine);
 router.post('/scan-overdue', authorize(...LIBRARY_MANAGERS), scanOverdue);
+router.post('/remind-overdue', authorize(...LIBRARY_MANAGERS), sendOverdueReminders);
 
 // Circulation Records & Reports
 router.get('/issues', authorize(...LIBRARY_MANAGERS, 'faculty'), getIssueRecords);
