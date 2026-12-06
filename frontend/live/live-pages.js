@@ -1260,7 +1260,7 @@
       await window.__initStudentFees();
       return;
     }
-    await ensureRealtime();
+    ensureRealtime().catch(() => {});
     const [feeRes, instRes] = await Promise.all([
       window.api.request('/fees', { silent: true }),
       window.api.request('/fees/installments', { silent: true }).catch(() => ({ fees: [] })),
@@ -1982,7 +1982,7 @@
       await window.__initParentFees();
       return;
     }
-    await ensureRealtime();
+    ensureRealtime().catch(() => {});
     const [feeRes, instRes] = await Promise.all([
       window.api.request('/fees', { silent: true }),
       window.api.request('/fees/installments', { silent: true }).catch(() => ({ fees: [] })),

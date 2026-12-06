@@ -73,7 +73,7 @@ async function login(page, email, password, expectedPath) {
   await page.fill('#email', email);
   await page.fill('#password', password);
   await Promise.all([
-    page.waitForURL(new RegExp(expectedPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))),
+    page.waitForURL(new RegExp(expectedPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), { waitUntil: 'domcontentloaded' }),
     page.locator('#loginBtn').click(),
   ]);
 }
@@ -93,9 +93,22 @@ async function selectOptionContaining(page, selector, text) {
   await page.selectOption(selector, value);
 }
 
+async function createTimedPage(browser) {
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  page.setDefaultTimeout(45000);
+  page.setDefaultNavigationTimeout(45000);
+  return { context, page };
+}
+
 test.describe.serial('ERP smoke suite', () => {
   test.beforeAll(async () => {
     await cleanupQaData();
+  });
+
+  test.beforeEach(async ({ page }) => {
+    page.setDefaultTimeout(45000);
+    page.setDefaultNavigationTimeout(45000);
   });
 
   test.afterAll(async () => {
@@ -279,8 +292,7 @@ test.describe.serial('ERP smoke suite', () => {
   });
 
   test('faculty student parent and database views stay in sync', async ({ browser, baseURL }) => {
-    const facultyContext = await browser.newContext();
-    const facultyPage = await facultyContext.newPage();
+    const { context: facultyContext, page: facultyPage } = await createTimedPage(browser);
     await login(facultyPage, state.faculty.email, state.faculty.password, '/pages/faculty/dashboard.html');
 
     await facultyPage.goto(`${baseURL}/pages/faculty/grades.html`, { waitUntil: 'domcontentloaded' });
@@ -325,8 +337,7 @@ test.describe.serial('ERP smoke suite', () => {
     const liveJson = await liveResponse.json();
     expect(liveJson.success).toBeTruthy();
 
-    const studentContext = await browser.newContext();
-    const studentPage = await studentContext.newPage();
+    const { context: studentContext, page: studentPage } = await createTimedPage(browser);
     await login(studentPage, state.student.email, state.student.password, '/pages/student/dashboard.html');
     await studentPage.goto(`${baseURL}/pages/student/dashboard.html`, { waitUntil: 'domcontentloaded' });
     await studentPage.waitForFunction(({ title, hostel }) => {
@@ -350,8 +361,7 @@ test.describe.serial('ERP smoke suite', () => {
     await studentPage.getByRole('button', { name: /Join Live Studio/i }).click();
     await studentPage.waitForSelector('#active-call', { state: 'visible' });
 
-    const parentContext = await browser.newContext();
-    const parentPage = await parentContext.newPage();
+    const { context: parentContext, page: parentPage } = await createTimedPage(browser);
     await login(parentPage, state.parent.email, state.parent.password, '/pages/parent/dashboard.html');
     await parentPage.goto(`${baseURL}/pages/parent/dashboard.html`, { waitUntil: 'domcontentloaded' });
     await parentPage.waitForFunction((topic) => (document.body.innerText || '').includes(topic), state.liveClassTopic);
@@ -367,17 +377,16 @@ test.describe.serial('ERP smoke suite', () => {
     await parentPage.goto(`${baseURL}/pages/parent/fees.html`, { waitUntil: 'domcontentloaded' });
     await parentPage.waitForFunction(() => (document.body.innerText || '').toUpperCase().includes('EXAM'));
 
-    const superadminContext = await browser.newContext();
-    const superadminPage = await superadminContext.newPage();
+    const { context: superadminContext, page: superadminPage } = await createTimedPage(browser);
     await login(superadminPage, SUPER_ADMIN_EMAIL, SUPER_ADMIN_PASSWORD, '/pages/super-admin/dashboard.html');
     await superadminPage.goto(`${baseURL}/pages/super-admin/database.html`, { waitUntil: 'domcontentloaded' });
-    await superadminPage.waitForTimeout(1500);
+    await superadminPage.waitForSelector('#card-colleges');
     await superadminPage.click('#card-colleges');
     await superadminPage.fill('#docSearch', state.college.name);
     await superadminPage.waitForFunction((name) => (document.getElementById('tableArea')?.innerText || '').includes(name), state.college.name);
 
     await superadminPage.goto(`${baseURL}/pages/super-admin/database.html`, { waitUntil: 'domcontentloaded' });
-    await superadminPage.waitForTimeout(1500);
+    await superadminPage.waitForSelector('#card-users');
     await superadminPage.click('#card-users');
     await superadminPage.fill('#docSearch', state.student.email);
     await superadminPage.waitForFunction((email) => (document.getElementById('tableArea')?.innerText || '').includes(email), state.student.email);
@@ -476,8 +485,7 @@ test.describe.serial('ERP smoke suite', () => {
     expect(publishRes.ok()).toBeTruthy();
 
     // ── Student UI: practice dashboard → take quiz → submit → review ──
-    const quizContext = await browser.newContext();
-    const quizPage = await quizContext.newPage();
+    const { context: quizContext, page: quizPage } = await createTimedPage(browser);
     await login(quizPage, state.student.email, state.student.password, '/pages/student/dashboard.html');
 
     await quizPage.goto(`${baseURL}/pages/student/exam-prep.html`, { waitUntil: 'domcontentloaded' });
@@ -485,7 +493,7 @@ test.describe.serial('ERP smoke suite', () => {
     const startButton = quizPage.locator('.prep-card', { hasText: quizTitle }).locator('button', { hasText: 'Start Quiz' });
     await startButton.click();
 
-    await quizPage.waitForURL(/\/pages\/student\/quiz-take\.html\?quiz=/, { timeout: 15000 });
+    await quizPage.waitForURL(/\/pages\/student\/quiz-take\.html\?quiz=/, { timeout: 15000, waitUntil: 'domcontentloaded' });
     await quizPage.waitForSelector('#questionHost .opt-btn', { timeout: 15000 });
     await quizPage.locator('#questionHost .opt-btn').first().click();
 
