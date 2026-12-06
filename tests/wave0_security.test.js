@@ -450,6 +450,13 @@ async function runSuite() {
       const badExRes = makeMockRes();
       await googleExchange({ body: { code: 'tampered.code' } }, badExRes, (err) => { if (err) throw err; });
       assert.strictEqual(badExRes.statusCode, 401);
+
+      const configRouter = require('../backend/routes/config');
+      const publicLayer = configRouter.stack.find((l) => l.route && l.route.path === '/public');
+      assert.ok(publicLayer, '/config/public route must exist');
+      const pubRes = makeMockRes();
+      publicLayer.route.stack[0].handle({}, pubRes);
+      assert.strictEqual(pubRes.jsonBody.googleClientId, resolveGoogleOAuthConfig().clientId);
     } finally {
       if (prevSecret !== undefined) process.env.GOOGLE_CLIENT_SECRET = prevSecret; else delete process.env.GOOGLE_CLIENT_SECRET;
       if (prevRedirect !== undefined) process.env.GOOGLE_REDIRECT_URI = prevRedirect; else delete process.env.GOOGLE_REDIRECT_URI;
