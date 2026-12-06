@@ -63,6 +63,8 @@ function configSummary(config) {
   };
 }
 
+const FINANCE_ADMIN_ROLES = ['college_admin', 'super_admin', 'accountant'];
+
 // ── 1. Fees Android Router (mounted inside routes/fee.js BEFORE /:id) ──────
 const feesAndroidRouter = express.Router();
 
@@ -90,7 +92,7 @@ feesAndroidRouter.get('/my', asyncHandler(async (req, res) => {
   return sendList(res, req, rows.map(serializeFee), total, 'fees');
 }));
 
-feesAndroidRouter.get('/all', authorize('college_admin', 'super_admin'), asyncHandler(async (req, res) => {
+feesAndroidRouter.get('/all', authorize(...FINANCE_ADMIN_ROLES), asyncHandler(async (req, res) => {
   const { skip, limit } = paginationParams(req.query, { defaultSize: 100, maxSize: 500 });
   const filter = { ...collegeFilter(req) };
   if (req.query.status) filter.status = String(req.query.status);
@@ -101,7 +103,7 @@ feesAndroidRouter.get('/all', authorize('college_admin', 'super_admin'), asyncHa
   return sendList(res, req, rows.map(serializeFee), total, 'fees');
 }));
 
-feesAndroidRouter.post('/create', authorize('college_admin', 'super_admin'), asyncHandler(async (req, res) => {
+feesAndroidRouter.post('/create', authorize(...FINANCE_ADMIN_ROLES), asyncHandler(async (req, res) => {
   const body = req.body || {};
   const studentId = oid(body.userId || body.studentId || body.student_id);
   const collegeId = oid(req.collegeId || req.user.collegeId || body.collegeId);
@@ -272,7 +274,7 @@ feesAndroidRouter.post('/verify', asyncHandler(async (req, res) => {
   });
 }));
 
-feesAndroidRouter.post('/:id/remind', authorize('college_admin', 'super_admin'), asyncHandler(async (req, res) => {
+feesAndroidRouter.post('/:id/remind', authorize(...FINANCE_ADMIN_ROLES), asyncHandler(async (req, res) => {
   const feeId = oid(req.params.id);
   const fee = feeId ? await Fee.findOne({ _id: feeId, ...collegeFilter(req) }).lean() : null;
   if (!fee) return sendErr(res, req, 'Fee not found.', 404);
@@ -295,7 +297,7 @@ feesAndroidRouter.get('/receipts', asyncHandler(async (req, res) => {
   const cf = collegeFilter(req);
   const canon = canonicalRole(req.user.role);
   const filter = { ...cf };
-  if (canon !== 'college_admin' && canon !== 'super_admin') {
+  if (!FINANCE_ADMIN_ROLES.includes(canon)) {
     filter.userId = { $in: bothForms([req.user._id]) };
   }
   const [rows, total] = await Promise.all([
@@ -313,8 +315,8 @@ feesAndroidRouter.get('/receipts/:id/pdf', asyncHandler(async (req, res) => {
   const canon = canonicalRole(req.user.role);
   const isOwner = receipt.userId != null && String(receipt.userId) === String(req.user._id);
   const sameCol = isSuperAdmin(req.user) || (receipt.collegeId && String(receipt.collegeId) === String(req.collegeId || req.user.collegeId));
-  const isAdminUser = canon === 'college_admin' || canon === 'super_admin';
-  if (!isOwner && !(isAdminUser && sameCol)) {
+  const isFinanceManager = FINANCE_ADMIN_ROLES.includes(canon);
+  if (!isOwner && !(isFinanceManager && sameCol)) {
     return sendErr(res, req, 'Receipt not found.', 404);
   }
 
@@ -359,7 +361,7 @@ feesAndroidRouter.get('/reminders', asyncHandler(async (req, res) => {
   return sendList(res, req, items, items.length, 'reminders');
 }));
 
-feesAndroidRouter.get('/payments/all', authorize('college_admin', 'super_admin'), asyncHandler(async (req, res) => {
+feesAndroidRouter.get('/payments/all', authorize(...FINANCE_ADMIN_ROLES), asyncHandler(async (req, res) => {
   const { skip, limit } = paginationParams(req.query, { defaultSize: 100, maxSize: 500 });
   const filter = { ...collegeFilter(req) };
   const [rows, total] = await Promise.all([
@@ -369,7 +371,7 @@ feesAndroidRouter.get('/payments/all', authorize('college_admin', 'super_admin')
   return sendList(res, req, rows.map((p) => ({ ...p, id: String(p._id) })), total, 'payments');
 }));
 
-feesAndroidRouter.post('/:id/refund', authorize('college_admin', 'super_admin'), asyncHandler(async (req, res) => {
+feesAndroidRouter.post('/:id/refund', authorize(...FINANCE_ADMIN_ROLES), asyncHandler(async (req, res) => {
   const pid = oid(req.params.id);
   const payment = pid ? await FeePayment.findOne({ _id: pid, ...collegeFilter(req) }) : null;
   if (!payment) return sendErr(res, req, 'Payment not found.', 404);
@@ -435,7 +437,7 @@ feesAndroidRouter.post('/:id/refund', authorize('college_admin', 'super_admin'),
   return res.json({ ok: true, refundId, refundStatus, refundAmount });
 }));
 
-feesAndroidRouter.get('/reports/settlement', authorize('college_admin', 'super_admin'), asyncHandler(async (req, res) => {
+feesAndroidRouter.get('/reports/settlement', authorize(...FINANCE_ADMIN_ROLES), asyncHandler(async (req, res) => {
   const collegeId = isSuperAdmin(req.user)
     ? oid(req.query.college_id || req.query.collegeId || req.collegeId || req.user.collegeId)
     : oid(req.collegeId || req.user.collegeId);
@@ -484,7 +486,7 @@ feesAndroidRouter.get('/reports/settlement', authorize('college_admin', 'super_a
 const collegePaymentsRouter = express.Router();
 collegePaymentsRouter.use(protect, requireCollegeAccess);
 
-collegePaymentsRouter.post('/create-order', authorize('student', 'college_admin', 'super_admin'), asyncHandler(async (req, res) => {
+collegePaymentsRouter.post('/create-order', authorize('student', ...FINANCE_ADMIN_ROLES), asyncHandler(async (req, res) => {
   const collegeId = oid(req.collegeId || req.user.collegeId);
   if (!collegeId) return sendErr(res, req, 'No college associated with your account.', 400);
 
@@ -549,7 +551,7 @@ collegePaymentsRouter.post('/create-order', authorize('student', 'college_admin'
   });
 }));
 
-collegePaymentsRouter.post('/verify', authorize('student', 'college_admin', 'super_admin'), asyncHandler(async (req, res) => {
+collegePaymentsRouter.post('/verify', authorize('student', ...FINANCE_ADMIN_ROLES), asyncHandler(async (req, res) => {
   const collegeId = oid(req.collegeId || req.user.collegeId);
   if (!collegeId) return sendErr(res, req, 'No college associated with your account.', 400);
 
@@ -623,7 +625,7 @@ collegePaymentsRouter.post('/verify', authorize('student', 'college_admin', 'sup
   return res.json({ ok: true, verified: true, payment: fp, receipt: receiptCode });
 }));
 
-collegePaymentsRouter.get('/history', authorize('student', 'college_admin', 'super_admin'), asyncHandler(async (req, res) => {
+collegePaymentsRouter.get('/history', authorize('student', ...FINANCE_ADMIN_ROLES), asyncHandler(async (req, res) => {
   const { skip, limit } = paginationParams(req.query, { defaultSize: 100, maxSize: 100 });
   const filter = { ...collegeFilter(req) };
   if (canonicalRole(req.user.role) === 'student') {
@@ -652,7 +654,7 @@ collegePaymentsRouter.get('/history', authorize('student', 'college_admin', 'sup
   return sendList(res, req, items, total, 'payments');
 }));
 
-collegePaymentsRouter.get('/stats', authorize('college_admin', 'super_admin'), asyncHandler(async (req, res) => {
+collegePaymentsRouter.get('/stats', authorize(...FINANCE_ADMIN_ROLES), asyncHandler(async (req, res) => {
   const cf = collegeFilter(req);
   const [totalPayments, agg, pendingFees] = await Promise.all([
     FeePayment.countDocuments(cf),

@@ -9,7 +9,7 @@ const PlatformSetting = require('../models/PlatformSetting');
 const Subscription = require('../models/Subscription');
 const AuditLog = require('../models/AuditLog');
 const mongoose = require('mongoose');
-const { isSuperAdmin } = require('../middleware/rbac');
+const { isSuperAdmin, canonicalRole, toWebsiteRole } = require('../middleware/rbac');
 const crypto = require('crypto');
 const { emitDataChange } = require('../utils/realtime');
 const { logAudit } = require('../services/auditService');
@@ -361,7 +361,11 @@ const getAllUsers = asyncHandler(async (req, res) => {
       { email: regexFilter(search) },
       { rollNo: regexFilter(search) },
     ];
-    if (role) query.role = role;
+    if (role) {
+      const canon = canonicalRole(role);
+      const web = toWebsiteRole(canon);
+      query.role = { $in: Array.from(new Set([role, canon, web])) };
+    }
     if (isActive !== undefined) query.isActive = isActive === 'true';
     if (collegeId) query.collegeId = collegeId;
 
@@ -381,24 +385,62 @@ const getAllUsers = asyncHandler(async (req, res) => {
     res.json({ success: true, users: formatted, total, page: parseInt(page), pages: Math.ceil(total / limit) });
   });
 
+const ALL_PLATFORM_ROLES = new Set(['superadmin', 'collegeAdmin', 'faculty', 'student', 'parent', 'accountant', 'librarian', 'warden', 'transport']);
+
 const createUser = asyncHandler(async (req, res) => {
     const { name, email, password, role, collegeId, phone, department, rollNo, semester } = req.body;
-    const existing = await User.findOne({ email });
+    const normalizedRole = toWebsiteRole(canonicalRole(role || 'student'));
+    if (!ALL_PLATFORM_ROLES.has(normalizedRole)) {
+      return res.status(400).json({ success: false, message: 'Invalid role' });
+    }
+    const existing = await User.findOne({ email: String(email || '').trim().toLowerCase() });
     if (existing) return res.status(400).json({ success: false, message: 'Email already registered' });
-    const user = await User.create({ name, email, password, role, collegeId: collegeId || null, phone, department, rollNo, semester });
+    const user = await User.create({ name, email, password, role: normalizedRole, collegeId: collegeId || null, phone, department, rollNo, semester });
     emitDataChange(req, { roles: ['superadmin'], resource: 'users', action: 'created', collegeId: collegeId ? String(collegeId) : null });
-    logAudit(req, 'create', 'user', { resourceId: user._id, description: `Created user: ${name} (${role})`, metadata: { email, role } });
+    logAudit(req, 'create', 'user', { resourceId: user._id, description: `Created user: ${name} (${normalizedRole})`, metadata: { email, role: normalizedRole } });
     res.status(201).json({ success: true, message: 'User created', user });
   });
 
 const updateUser = asyncHandler(async (req, res) => {
-    const { password, ...rest } = req.body;
-    // Only schema-known fields may be updated. `role`, `collegeId`,
-    // `tokenVersion` and `isActive` are excluded so that a generic update
-    // call can never be used to escalate privileges or hijack a session.
+    const { password, role: rawRole, collegeId: rawCollegeId, college_id: rawCollegeIdSnake, email: rawEmail, ...rest } = req.body;
+    const existingUser = await User.findById(req.params.id);
+    if (!existingUser) return res.status(404).json({ success: false, message: 'User not found' });
+
+    // Only schema-known fields pass through buildUpdate. Superadmin role/college/email
+    // transitions are validated explicitly below so the Super Admin directory can
+    // assign any of the 9 platform roles safely.
     const updateData = buildUpdate(User, rest, ['role', 'collegeId', 'tokenVersion', 'isActive', 'email']);
-    const user = await User.findByIdAndUpdate(req.params.id, updateData, { new: true, runValidators: true }).select('-password');
-    if (!user) return res.status(404).json({ success: false, message: 'User not found' });
+    const setOps = { ...(updateData.$set || {}) };
+    let bumpSession = false;
+
+    if (rawRole !== undefined && rawRole !== '') {
+      const normalizedRole = toWebsiteRole(canonicalRole(rawRole));
+      if (!ALL_PLATFORM_ROLES.has(normalizedRole)) {
+        return res.status(400).json({ success: false, message: 'Invalid role' });
+      }
+      if (canonicalRole(normalizedRole) !== canonicalRole(existingUser.role)) {
+        setOps.role = normalizedRole;
+        bumpSession = true;
+      }
+    }
+
+    const nextCollege = rawCollegeId !== undefined ? rawCollegeId : rawCollegeIdSnake;
+    if (nextCollege !== undefined) {
+      setOps.collegeId = nextCollege || null;
+    }
+
+    if (typeof rawEmail === 'string' && rawEmail.trim()) {
+      const nextEmail = rawEmail.trim().toLowerCase();
+      if (nextEmail !== String(existingUser.email || '').toLowerCase()) {
+        const clash = await User.findOne({ email: nextEmail, _id: { $ne: existingUser._id } }).select('_id').lean();
+        if (clash) return res.status(409).json({ success: false, message: 'Email already registered' });
+        setOps.email = nextEmail;
+        bumpSession = true;
+      }
+    }
+
+    const mongoUpdate = bumpSession ? { $set: setOps, $inc: { tokenVersion: 1 } } : { $set: setOps };
+    const user = await User.findByIdAndUpdate(req.params.id, mongoUpdate, { new: true, runValidators: true }).select('-password');
     emitDataChange(req, { roles: ['superadmin'], resource: 'users', action: 'updated', collegeId: user.collegeId ? String(user.collegeId) : null });
     res.json({ success: true, message: 'User updated', user });
   });
@@ -654,7 +696,7 @@ const getGlobalAnalytics = asyncHandler(async (req, res) => {
     const sixMonthsAgo = new Date();
     sixMonthsAgo.setMonth(sixMonthsAgo.getMonth() - 6);
 
-    const [monthlyRegistrations, planDistribution, roleDistribution, feeSummary, monthlyCollections] = await Promise.all([
+    const [monthlyRegistrations, planDistribution, rawRoleDistribution, feeSummary, monthlyCollections] = await Promise.all([
       User.aggregate([
         { $match: { createdAt: { $gte: sixMonthsAgo } } },
         { $group: { _id: { month: { $month: '$createdAt' }, year: { $year: '$createdAt' } }, count: { $sum: 1 } } },
@@ -686,6 +728,13 @@ const getGlobalAnalytics = asyncHandler(async (req, res) => {
         { $sort: { '_id.year': 1, '_id.month': 1 } },
       ]),
     ]);
+
+    const roleCountMap = new Map();
+    for (const entry of rawRoleDistribution) {
+      const normalized = toWebsiteRole(canonicalRole(entry._id || 'student'));
+      roleCountMap.set(normalized, (roleCountMap.get(normalized) || 0) + Number(entry.count || 0));
+    }
+    const roleDistribution = Array.from(roleCountMap.entries()).map(([_id, count]) => ({ _id, count }));
 
     const revenue = feeSummary[0] || { totalAmount: 0, paidAmount: 0, pendingCount: 0 };
 

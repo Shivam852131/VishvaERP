@@ -20,12 +20,12 @@ router.route('/')
   .post(authorize('student', 'parent', 'faculty'), createGrievance)
   .get(getGrievances);
 
-router.get('/stats', authorize('collegeAdmin', 'superadmin'), getGrievanceStats);
+router.get('/stats', authorize('collegeAdmin', 'superadmin', 'warden'), getGrievanceStats);
 router.get('/:id', getGrievanceById);
-router.put('/:id', authorize('collegeAdmin', 'superadmin', 'student', 'parent', 'faculty'), updateGrievance);
-router.post('/:id/escalate', authorize('collegeAdmin', 'superadmin', 'student', 'parent'), escalateGrievance);
-router.post('/:id/respond', authorize('collegeAdmin', 'superadmin', 'faculty', 'student', 'parent'), addResponse);
-router.post('/:id/responses', authorize('collegeAdmin', 'superadmin', 'faculty', 'student', 'parent'), addResponse);
+router.put('/:id', authorize('collegeAdmin', 'superadmin', 'warden', 'student', 'parent', 'faculty'), updateGrievance);
+router.post('/:id/escalate', authorize('collegeAdmin', 'superadmin', 'warden', 'student', 'parent'), escalateGrievance);
+router.post('/:id/respond', authorize('collegeAdmin', 'superadmin', 'warden', 'faculty', 'student', 'parent'), addResponse);
+router.post('/:id/responses', authorize('collegeAdmin', 'superadmin', 'warden', 'faculty', 'student', 'parent'), addResponse);
 router.post('/:id/feedback', authorize('student', 'parent'), addFeedback);
 
 module.exports = router;

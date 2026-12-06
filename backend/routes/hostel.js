@@ -27,60 +27,61 @@ const {
 } = require('../controllers/logisticsController');
 
 const router = express.Router();
+const HOSTEL_MANAGERS = ['collegeAdmin', 'superadmin', 'warden'];
 
 router.use(protect);
 router.use(sameCollege);
 
 // Dynamic Mess Menu
 router.route('/mess-menu')
-  .get(authorize('collegeAdmin', 'superadmin', 'student', 'faculty', 'parent'), getMessMenu)
-  .put(authorize('collegeAdmin', 'superadmin'), updateMessMenu);
+  .get(authorize(...HOSTEL_MANAGERS, 'student', 'faculty', 'parent'), getMessMenu)
+  .put(authorize(...HOSTEL_MANAGERS), updateMessMenu);
 
 // Student self-service
 router.get('/my-hostel', authorize('student'), getMyHostel);
 
 // Allocation and transfer operations
-router.post('/allocate', authorize('collegeAdmin', 'superadmin'), allocateRoom);
-router.post('/deallocate', authorize('collegeAdmin', 'superadmin'), deallocateRoom);
-router.post('/transfer', authorize('collegeAdmin', 'superadmin'), transferRoom);
+router.post('/allocate', authorize(...HOSTEL_MANAGERS), allocateRoom);
+router.post('/deallocate', authorize(...HOSTEL_MANAGERS), deallocateRoom);
+router.post('/transfer', authorize(...HOSTEL_MANAGERS), transferRoom);
 
 // Hostel Admission Applications
 router.route('/applications')
-  .get(authorize('collegeAdmin', 'superadmin', 'student'), getHostelApplications)
+  .get(authorize(...HOSTEL_MANAGERS, 'student'), getHostelApplications)
   .post(authorize('student'), applyHostelAdmission);
 
-router.patch('/applications/:id', authorize('collegeAdmin', 'superadmin'), reviewHostelApplication);
+router.patch('/applications/:id', authorize(...HOSTEL_MANAGERS), reviewHostelApplication);
 
 // Hostel Outpass & Leave Workflow
 router.route('/outpass')
-  .get(authorize('collegeAdmin', 'superadmin', 'student', 'faculty'), getHostelOutpasses)
+  .get(authorize(...HOSTEL_MANAGERS, 'student', 'faculty'), getHostelOutpasses)
   .post(authorize('student'), requestHostelOutpass);
 
-router.patch('/outpass/:id', authorize('collegeAdmin', 'superadmin', 'faculty'), reviewHostelOutpass);
+router.patch('/outpass/:id', authorize(...HOSTEL_MANAGERS, 'faculty'), reviewHostelOutpass);
 
 // Rooms management
 router.route('/rooms')
-  .get(authorize('collegeAdmin', 'superadmin', 'student', 'faculty'), getRooms)
-  .post(authorize('collegeAdmin', 'superadmin'), addRoom);
+  .get(authorize(...HOSTEL_MANAGERS, 'student', 'faculty'), getRooms)
+  .post(authorize(...HOSTEL_MANAGERS), addRoom);
 
 router.route('/rooms/:id')
-  .put(authorize('collegeAdmin', 'superadmin'), updateRoom)
-  .delete(authorize('collegeAdmin', 'superadmin'), deleteRoom);
+  .put(authorize(...HOSTEL_MANAGERS), updateRoom)
+  .delete(authorize(...HOSTEL_MANAGERS), deleteRoom);
 
-router.post('/rooms/:id/maintenance', authorize('collegeAdmin', 'superadmin', 'faculty'), addRoomMaintenance);
+router.post('/rooms/:id/maintenance', authorize(...HOSTEL_MANAGERS, 'faculty'), addRoomMaintenance);
 
 // Hostel collection
 router.route('/')
-  .get(authorize('collegeAdmin', 'superadmin', 'student', 'faculty', 'parent'), getHostels)
-  .post(authorize('collegeAdmin', 'superadmin'), addHostel);
+  .get(authorize(...HOSTEL_MANAGERS, 'student', 'faculty', 'parent'), getHostels)
+  .post(authorize(...HOSTEL_MANAGERS), addHostel);
 
 // Mount Android hostel extensions (/allocations, /:id/allocate [admin-only SEC-HOSTEL-01], /stats) BEFORE /:id
 router.use('/', require('./campusOpsAndroid').hostelExtRouter);
 
 // Single hostel operations
 router.route('/:id')
-  .get(authorize('collegeAdmin', 'superadmin', 'faculty'), getHostelById)
-  .put(authorize('collegeAdmin', 'superadmin'), updateHostel)
-  .delete(authorize('collegeAdmin', 'superadmin'), deleteHostel);
+  .get(authorize(...HOSTEL_MANAGERS, 'faculty'), getHostelById)
+  .put(authorize(...HOSTEL_MANAGERS), updateHostel)
+  .delete(authorize(...HOSTEL_MANAGERS), deleteHostel);
 
 module.exports = router;

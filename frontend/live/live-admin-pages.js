@@ -1196,12 +1196,19 @@
       return user.college || 'Platform';
     }
 
+    function normalizeAdminRole(role) {
+      if (role === 'college_admin') return 'collegeAdmin';
+      if (role === 'super_admin') return 'superadmin';
+      return role || 'student';
+    }
+
     function updateDirectoryMetrics() {
       const total = allUsers.length;
       const active = allUsers.filter((u) => u.is_active !== false && u.active !== false).length;
-      const admins = allUsers.filter((u) => u.role === 'collegeAdmin' || u.role === 'superadmin').length;
-      const faculty = allUsers.filter((u) => u.role === 'faculty').length;
-      const students = allUsers.filter((u) => u.role === 'student' || u.role === 'parent').length;
+      const countOf = (r) => allUsers.filter((u) => normalizeAdminRole(u.role) === r).length;
+      const admins = countOf('collegeAdmin') + countOf('superadmin');
+      const faculty = countOf('faculty');
+      const students = countOf('student') + countOf('parent');
 
       setText('metricTotalUsers', String(total));
       setText('metricActiveUsers', String(active));
@@ -1212,10 +1219,15 @@
 
       // Update role tab counts
       setText('countRoleAll', String(total));
-      setText('countRoleAdmin', String(allUsers.filter((u) => u.role === 'collegeAdmin').length));
+      setText('countRoleAdmin', String(countOf('collegeAdmin')));
       setText('countRoleFaculty', String(faculty));
-      setText('countRoleStudent', String(allUsers.filter((u) => u.role === 'student').length));
-      setText('countRoleParent', String(allUsers.filter((u) => u.role === 'parent').length));
+      setText('countRoleStudent', String(countOf('student')));
+      setText('countRoleParent', String(countOf('parent')));
+      setText('countRoleAccountant', String(countOf('accountant')));
+      setText('countRoleLibrarian', String(countOf('librarian')));
+      setText('countRoleWarden', String(countOf('warden')));
+      setText('countRoleTransport', String(countOf('transport')));
+      setText('countRoleSuperadmin', String(countOf('superadmin')));
     }
 
     function applyFilters() {
@@ -1223,7 +1235,7 @@
       const collegeId = collegeFilter?.value;
 
       filteredUsers = allUsers.filter((u) => {
-        if (currentRole !== 'all' && u.role !== currentRole) return false;
+        if (currentRole !== 'all' && normalizeAdminRole(u.role) !== currentRole) return false;
         if (collegeId && (u.college_id !== collegeId && u.collegeId !== collegeId)) return false;
 
         const isActive = u.is_active !== false && u.active !== false;
@@ -1283,10 +1295,19 @@
         const uid = u._id || u.id || '';
         const name = u.name || u.full_name || 'Unknown';
         const email = u.email || '';
-        const role = u.role || '';
-        const roleLabels = { collegeAdmin: 'College Admin', faculty: 'Faculty', student: 'Student', parent: 'Parent', superadmin: 'Super Admin' };
-        const roleIcons = { collegeAdmin: 'fa-shield-halved', faculty: 'fa-chalkboard-user', student: 'fa-graduation-cap', parent: 'fa-users', superadmin: 'fa-crown' };
-        const roleClass = { collegeAdmin: 'admin', faculty: 'faculty', student: 'student', parent: 'parent', superadmin: 'admin' }[role] || 'default';
+        const role = normalizeAdminRole(u.role);
+        const roleLabels = {
+          collegeAdmin: 'College Admin', faculty: 'Faculty', student: 'Student', parent: 'Parent',
+          superadmin: 'Super Admin', accountant: 'Accountant', librarian: 'Librarian', warden: 'Warden', transport: 'Transport Manager',
+        };
+        const roleIcons = {
+          collegeAdmin: 'fa-shield-halved', faculty: 'fa-chalkboard-user', student: 'fa-graduation-cap', parent: 'fa-users',
+          superadmin: 'fa-crown', accountant: 'fa-calculator', librarian: 'fa-book-reader', warden: 'fa-building-user', transport: 'fa-bus',
+        };
+        const roleClass = {
+          collegeAdmin: 'admin', faculty: 'faculty', student: 'student', parent: 'parent',
+          superadmin: 'admin', accountant: 'faculty', librarian: 'student', warden: 'parent', transport: 'student',
+        }[role] || 'default';
 
         const collegeName = getCollegeName(uid);
         const lastLogin = u.last_login || u.lastLogin;
@@ -1490,7 +1511,9 @@
 
       const roleBadgeEl = byId('udRoleBadge');
       if (roleBadgeEl) {
-        roleBadgeEl.innerHTML = `<span class="role-badge ${role === 'collegeAdmin' ? 'admin' : role}"><i class="fas fa-id-badge text-[10px]"></i> ${escapeHTML(role)}</span>`;
+        const normRole = normalizeAdminRole(role);
+        const badgeCls = (normRole === 'collegeAdmin' || normRole === 'superadmin') ? 'admin' : normRole;
+        roleBadgeEl.innerHTML = `<span class="role-badge ${badgeCls}"><i class="fas fa-id-badge text-[10px]"></i> ${escapeHTML(normRole)}</span>`;
       }
 
       const statusEl = byId('udStatus');
@@ -1620,7 +1643,7 @@
       if (byId('euUserId')) byId('euUserId').value = uid;
       if (byId('euName')) byId('euName').value = user.name || user.full_name || '';
       if (byId('euEmail')) byId('euEmail').value = user.email || '';
-      if (byId('euRole')) byId('euRole').value = user.role || 'student';
+      if (byId('euRole')) byId('euRole').value = normalizeAdminRole(user.role);
       const cid = user.college_id || user.collegeId || '';
       if (byId('euCollege')) byId('euCollege').value = cid;
       window.openModal?.('editUserModal');
@@ -1694,7 +1717,7 @@
         password: byId('uPass')?.value,
         collegeId: byId('uCollege')?.value,
       };
-      if (!payload.name || !payload.email || !payload.password || !payload.role || !payload.collegeId) {
+      if (!payload.name || !payload.email || !payload.password || !payload.role || (payload.role !== 'superadmin' && !payload.collegeId)) {
         window.showToast?.('Fill all required fields', 'error');
         return;
       }
@@ -2040,7 +2063,12 @@
       if (byId('logPrevBtn')) byId('logPrevBtn').disabled = currentPage <= 1;
       if (byId('logNextBtn')) byId('logNextBtn').disabled = currentPage >= totalPages;
 
-      const roleColors = { superadmin: '#5B21B6', collegeAdmin: '#1E40AF', faculty: '#065F46', student: '#0369A1', parent: '#92400E' };
+      const roleColors = {
+        superadmin: '#5B21B6', super_admin: '#5B21B6',
+        collegeAdmin: '#1E40AF', college_admin: '#1E40AF',
+        faculty: '#065F46', student: '#0369A1', parent: '#92400E',
+        accountant: '#EC4899', librarian: '#0D9488', warden: '#7C3AED', transport: '#EA580C',
+      };
       const actionColors = { Login: '#4F46E5', Create: '#059669', Update: '#D97706', Delete: '#EF4444' };
 
       setHTML('auditBody', paged.map((item, index) => `
@@ -2841,11 +2869,12 @@
       if (planCard) setText(q('.card-title', planCard), 'Plan Distribution');
 
       if (moduleCanvas && window.Chart) {
+        const rolePalette = window.CHART_COLORS || ['#4F46E5', '#10B981', '#0EA5E9', '#F59E0B', '#8B5CF6', '#EC4899', '#14B8A6', '#84CC16', '#F97316', '#EF4444'];
         new window.Chart(moduleCanvas, {
           type: 'doughnut',
           data: {
             labels: (analytics.roleDistribution || []).map((item) => item._id),
-            datasets: [{ data: (analytics.roleDistribution || []).map((item) => item.count), backgroundColor: ['#4F46E5', '#10B981', '#0EA5E9', '#F59E0B', '#8B5CF6'], borderWidth: 0 }],
+            datasets: [{ data: (analytics.roleDistribution || []).map((item) => item.count), backgroundColor: rolePalette, borderWidth: 0 }],
           },
           options: { ...getChartDefaults(), cutout: '65%' },
         });

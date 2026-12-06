@@ -24,12 +24,14 @@ const { queueSheetSync } = require('../services/googleSyncService');
 const { oid, bothForms, nowIso, paginationParams, sendErr, sendList } = require('../utils/androidHelpers');
 
 const ADMIN_ROLES = ['college_admin', 'super_admin'];
+const HOSTEL_MANAGER_ROLES = ['college_admin', 'super_admin', 'warden'];
+const TRANSPORT_MANAGER_ROLES = ['college_admin', 'super_admin', 'transport'];
 const makeShortCode = (len = 6) => crypto.randomBytes(Math.ceil(len / 2)).toString('hex').toUpperCase().slice(0, len);
 
 // ── 1. Hostel & Transport Android Extensions ─────────────────────────────────
 const hostelExtRouter = express.Router();
 
-hostelExtRouter.get('/allocations', authorize('college_admin', 'super_admin', 'student', 'parent'), asyncHandler(async (req, res) => {
+hostelExtRouter.get('/allocations', authorize(...HOSTEL_MANAGER_ROLES, 'student', 'parent'), asyncHandler(async (req, res) => {
   const cf = collegeFilter(req);
   const filter = { ...cf };
   const canon = canonicalRole(req.user.role);
@@ -43,8 +45,8 @@ hostelExtRouter.get('/allocations', authorize('college_admin', 'super_admin', 's
   return sendList(res, req, rows.map((r) => ({ ...r, id: String(r._id) })), total, 'allocations');
 }));
 
-// SEC-HOSTEL-01: Students CANNOT self-allocate rooms; strictly admin only.
-hostelExtRouter.post('/:id/allocate', authorize(...ADMIN_ROLES), asyncHandler(async (req, res) => {
+// SEC-HOSTEL-01: Students CANNOT self-allocate rooms; strictly admin/warden only.
+hostelExtRouter.post('/:id/allocate', authorize(...HOSTEL_MANAGER_ROLES), asyncHandler(async (req, res) => {
   const hid = oid(req.params.id);
   const cf = collegeFilter(req);
   const hostel = hid ? await Hostel.findOne({ _id: hid, ...cf }) : null;
@@ -71,14 +73,14 @@ hostelExtRouter.post('/:id/allocate', authorize(...ADMIN_ROLES), asyncHandler(as
   return res.status(201).json({ ok: true, id: String(alloc._id), allocation: alloc });
 }));
 
-hostelExtRouter.post('/allocations/admin-assign', authorize(...ADMIN_ROLES), asyncHandler(async (req, res) => {
+hostelExtRouter.post('/allocations/admin-assign', authorize(...HOSTEL_MANAGER_ROLES), asyncHandler(async (req, res) => {
   const hostelId = oid(req.body?.hostelId || req.body?.hostel_id);
   if (!hostelId) return sendErr(res, req, 'hostelId is required.', 400);
   req.params.id = String(hostelId);
   return hostelExtRouter.handle(Object.assign(req, { url: `/${hostelId}/allocate`, method: 'POST' }), res);
 }));
 
-hostelExtRouter.post('/:id/deallocate', authorize(...ADMIN_ROLES), asyncHandler(async (req, res) => {
+hostelExtRouter.post('/:id/deallocate', authorize(...HOSTEL_MANAGER_ROLES), asyncHandler(async (req, res) => {
   const hid = oid(req.params.id);
   const studentId = oid(req.body?.studentId || req.body?.student_id);
   const cf = collegeFilter(req);
@@ -89,14 +91,14 @@ hostelExtRouter.post('/:id/deallocate', authorize(...ADMIN_ROLES), asyncHandler(
   return res.json({ ok: true, message: 'Hostel deallocated.' });
 }));
 
-hostelExtRouter.post('/allocations/:id/deallocate', authorize(...ADMIN_ROLES), asyncHandler(async (req, res) => {
+hostelExtRouter.post('/allocations/:id/deallocate', authorize(...HOSTEL_MANAGER_ROLES), asyncHandler(async (req, res) => {
   const aid = oid(req.params.id);
   const updated = aid ? await HostelAllocationAndroid.findOneAndUpdate({ _id: aid, ...collegeFilter(req) }, { $set: { status: 'vacated' } }, { new: true }) : null;
   if (!updated) return sendErr(res, req, 'Allocation not found.', 404);
   return res.json({ ok: true, message: 'Hostel allocation vacated.' });
 }));
 
-hostelExtRouter.get('/stats', authorize(...ADMIN_ROLES), asyncHandler(async (req, res) => {
+hostelExtRouter.get('/stats', authorize(...HOSTEL_MANAGER_ROLES), asyncHandler(async (req, res) => {
   const cf = collegeFilter(req);
   const [totalHostels, activeAllocations] = await Promise.all([
     Hostel.countDocuments(cf),
@@ -126,21 +128,21 @@ transportExtRouter.get('/routes', asyncHandler(async (req, res) => {
   return sendList(res, req, routes.map((r) => ({ ...r, id: String(r._id) })), total, 'routes');
 }));
 
-transportExtRouter.post('/routes', authorize(...ADMIN_ROLES), asyncHandler(async (req, res) => {
+transportExtRouter.post('/routes', authorize(...TRANSPORT_MANAGER_ROLES), asyncHandler(async (req, res) => {
   const cid = oid(req.collegeId || req.user.collegeId);
   if (!req.body?.name) return sendErr(res, req, 'Route name is required.', 400);
   const doc = await TransportRouteAndroid.create({ ...req.body, collegeId: cid });
   return res.status(201).json({ ...doc.toObject(), id: String(doc._id) });
 }));
 
-transportExtRouter.put('/routes/:id', authorize(...ADMIN_ROLES), asyncHandler(async (req, res) => {
+transportExtRouter.put('/routes/:id', authorize(...TRANSPORT_MANAGER_ROLES), asyncHandler(async (req, res) => {
   const rid = oid(req.params.id);
   const updated = rid ? await TransportRouteAndroid.findOneAndUpdate({ _id: rid, ...collegeFilter(req) }, { $set: req.body }, { new: true }).lean() : null;
   if (!updated) return sendErr(res, req, 'Route not found.', 404);
   return res.json({ ...updated, id: String(updated._id) });
 }));
 
-transportExtRouter.delete('/routes/:id', authorize(...ADMIN_ROLES), asyncHandler(async (req, res) => {
+transportExtRouter.delete('/routes/:id', authorize(...TRANSPORT_MANAGER_ROLES), asyncHandler(async (req, res) => {
   const rid = oid(req.params.id);
   const del = rid ? await TransportRouteAndroid.deleteOne({ _id: rid, ...collegeFilter(req) }) : { deletedCount: 0 };
   if (!del.deletedCount) return sendErr(res, req, 'Route not found.', 404);
@@ -307,7 +309,7 @@ gatepassRouter.get('/my-passes', asyncHandler(async (req, res) => {
   return res.json({ success: true, passes, total });
 }));
 
-gatepassRouter.get('/all', authorize(...ADMIN_ROLES), asyncHandler(async (req, res) => {
+gatepassRouter.get('/all', authorize(...HOSTEL_MANAGER_ROLES), asyncHandler(async (req, res) => {
   const { skip, limit } = paginationParams(req.query, { defaultSize: 100, maxSize: 500 });
   const cf = collegeFilter(req);
   const [passes, total] = await Promise.all([
@@ -317,7 +319,7 @@ gatepassRouter.get('/all', authorize(...ADMIN_ROLES), asyncHandler(async (req, r
   return res.json({ success: true, passes, total });
 }));
 
-gatepassRouter.post('/approve', authorize(...ADMIN_ROLES), asyncHandler(async (req, res) => {
+gatepassRouter.post('/approve', authorize(...HOSTEL_MANAGER_ROLES), asyncHandler(async (req, res) => {
   const { passId, status } = req.body || {};
   const pid = oid(passId);
   if (!pid || !['approved', 'rejected'].includes(status)) {
@@ -332,7 +334,7 @@ gatepassRouter.post('/approve', authorize(...ADMIN_ROLES), asyncHandler(async (r
   return res.json({ success: true, gatePass: updated });
 }));
 
-gatepassRouter.post('/verify', authorize(...ADMIN_ROLES), asyncHandler(async (req, res) => {
+gatepassRouter.post('/verify', authorize(...HOSTEL_MANAGER_ROLES), asyncHandler(async (req, res) => {
   const { qrCode } = req.body || {};
   if (!qrCode) return sendErr(res, req, 'qrCode is required', 400);
   const pass = await GatePass.findOne({ qrCode: String(qrCode), ...collegeFilter(req) }).lean();

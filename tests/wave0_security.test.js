@@ -463,6 +463,75 @@ async function runSuite() {
     }
   });
 
+  test('All 9 platform roles work across User schema, RBAC, and domain routers', () => {
+    const User = require('../backend/models/User');
+    const { canonicalRole, toWebsiteRole } = require('../backend/middleware/rbac');
+    const expectedRoles = [
+      'superadmin', 'collegeAdmin', 'faculty', 'student', 'parent',
+      'accountant', 'librarian', 'warden', 'transport',
+    ];
+    const enumValues = User.schema.path('role').enumValues;
+    for (const r of expectedRoles) {
+      assert.ok(enumValues.includes(r), `User schema must support role ${r}`);
+      assert.strictEqual(toWebsiteRole(canonicalRole(r)), r);
+    }
+
+    const findAuthorizeLayer = (router, routePath, method = 'get') => {
+      const layer = router.stack.find((l) => l.route && l.route.path === routePath);
+      assert.ok(layer, `Route ${method.toUpperCase()} ${routePath} must exist`);
+      const handles = layer.route.stack.filter((s) => !s.method || s.method === method);
+      return handles;
+    };
+    const checkAccess = (handlers, role) => {
+      let passed = false;
+      let status = 200;
+      const req = { user: { role, _id: '000000000000000000000001', collegeId: '000000000000000000000002' } };
+      const res = {
+        status(code) { status = code; return this; },
+        json() { return this; },
+      };
+      for (const h of handlers.slice(0, -1)) {
+        let nextCalled = false;
+        h.handle(req, res, () => { nextCalled = true; });
+        if (!nextCalled) return status;
+      }
+      passed = true;
+      return passed ? 200 : status;
+    };
+
+    const feeRouter = require('../backend/routes/fee');
+    assert.strictEqual(checkAccess(findAuthorizeLayer(feeRouter, '/summary', 'get'), 'accountant'), 200);
+    assert.strictEqual(checkAccess(findAuthorizeLayer(feeRouter, '/summary', 'get'), 'warden'), 403);
+    assert.strictEqual(checkAccess(findAuthorizeLayer(feeRouter, '/bulk', 'post'), 'accountant'), 200);
+    assert.strictEqual(checkAccess(findAuthorizeLayer(feeRouter, '/bulk', 'post'), 'student'), 403);
+
+    const hostelRouter = require('../backend/routes/hostel');
+    assert.strictEqual(checkAccess(findAuthorizeLayer(hostelRouter, '/allocate', 'post'), 'warden'), 200);
+    assert.strictEqual(checkAccess(findAuthorizeLayer(hostelRouter, '/allocate', 'post'), 'accountant'), 403);
+    assert.strictEqual(checkAccess(findAuthorizeLayer(hostelRouter, '/outpass/:id', 'patch'), 'warden'), 200);
+
+    const libraryRouter = require('../backend/routes/library');
+    assert.strictEqual(checkAccess(findAuthorizeLayer(libraryRouter, '/books', 'post'), 'librarian'), 200);
+    assert.strictEqual(checkAccess(findAuthorizeLayer(libraryRouter, '/books', 'post'), 'warden'), 403);
+    assert.strictEqual(checkAccess(findAuthorizeLayer(libraryRouter, '/export', 'get'), 'librarian'), 200);
+
+    const transportRouter = require('../backend/routes/transport');
+    assert.strictEqual(checkAccess(findAuthorizeLayer(transportRouter, '/', 'post'), 'transport'), 200);
+    assert.strictEqual(checkAccess(findAuthorizeLayer(transportRouter, '/', 'post'), 'librarian'), 403);
+
+    const logisticsRouter = require('../backend/routes/logistics');
+    assert.strictEqual(checkAccess(findAuthorizeLayer(logisticsRouter, '/export', 'get'), 'transport'), 200);
+    assert.strictEqual(checkAccess(findAuthorizeLayer(logisticsRouter, '/export', 'get'), 'warden'), 200);
+    assert.strictEqual(checkAccess(findAuthorizeLayer(logisticsRouter, '/export', 'get'), 'student'), 403);
+
+    const adminUsersSrc = fs.readFileSync(path.resolve(__dirname, '../backend/routes/adminUsers.js'), 'utf8');
+    const collegeAdminSrc = fs.readFileSync(path.resolve(__dirname, '../backend/controllers/collegeAdminController.js'), 'utf8');
+    for (const r of ['accountant', 'librarian', 'warden', 'transport']) {
+      assert.ok(adminUsersSrc.includes(r), `adminUsers.js must allow creating ${r}`);
+      assert.ok(collegeAdminSrc.includes(r), `collegeAdminController.js must allow creating ${r}`);
+    }
+  });
+
   console.log('\n===============================================================');
   console.log(` SUMMARY: ${passed} of ${total} Wave 0 tests passed (${Math.round((passed / total) * 100)}%)`);
   console.log('===============================================================\n');

@@ -68,8 +68,11 @@ const applyLeave = asyncHandler(async (req, res) => {
   // Total days calculation
   const totalDays = calculateLeaveDays(start, end, Boolean(isHalfDay));
 
-  // Determine role
-  const role = ['faculty', 'student', 'staff'].includes(req.user.role) ? req.user.role : 'faculty';
+  // Determine role (Leave schema supports 'faculty', 'student', 'staff')
+  const SPECIALIST_STAFF = new Set(['accountant', 'librarian', 'warden', 'transport']);
+  const role = ['faculty', 'student', 'staff'].includes(req.user.role)
+    ? req.user.role
+    : (SPECIALIST_STAFF.has(req.user.role) ? 'staff' : 'faculty');
 
   // Substitute faculty handling
   let substituteStatus = 'not_required';

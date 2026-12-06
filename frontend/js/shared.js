@@ -251,12 +251,38 @@ window.getSafeRedirectUrl = window.getSafeRedirectUrl || function getSafeRedirec
 };
 
 /* ─── ROUTE GUARD ─── */
+const ROLE_ALIAS_MAP = {
+  super_admin: 'superadmin',
+  college_admin: 'collegeAdmin',
+};
+
+function normalizeWebsiteRole(role) {
+  const value = String(role || '').trim();
+  return ROLE_ALIAS_MAP[value] || value;
+}
+
 const ROLE_DASHBOARDS = {
   superadmin: '/pages/super-admin/dashboard.html',
   collegeAdmin: '/pages/college-admin/dashboard.html',
   faculty: '/pages/faculty/dashboard.html',
   student: '/pages/student/dashboard.html',
-  parent: '/pages/parent/dashboard.html'
+  parent: '/pages/parent/dashboard.html',
+  accountant: '/pages/college-admin/fees.html',
+  librarian: '/pages/college-admin/library.html',
+  warden: '/pages/college-admin/hostel.html',
+  transport: '/pages/college-admin/transport.html'
+};
+
+const ROLE_DISPLAY_LABELS = {
+  superadmin: 'Super Admin',
+  collegeAdmin: 'College Admin',
+  faculty: 'Faculty',
+  student: 'Student',
+  parent: 'Parent',
+  accountant: 'Accountant',
+  librarian: 'Librarian',
+  warden: 'Warden',
+  transport: 'Transport Manager'
 };
 
 function requireAuth(allowedRoles) {
@@ -286,9 +312,10 @@ function requireAuth(allowedRoles) {
     }
   }
 
+  const normalizedRole = normalizeWebsiteRole(user.role);
   const roleList = Array.isArray(allowedRoles) ? allowedRoles : (allowedRoles ? [allowedRoles] : []);
-  if (roleList.length > 0 && !roleList.includes(user.role)) {
-    const targetDashboard = ROLE_DASHBOARDS[user.role] || '/pages/login.html';
+  if (roleList.length > 0 && !roleList.includes(normalizedRole)) {
+    const targetDashboard = ROLE_DASHBOARDS[normalizedRole] || '/pages/login.html';
     if (window.showToast) {
       window.showToast('Access restricted: unauthorized role.', 'error');
     }
@@ -301,12 +328,29 @@ function requireAuth(allowedRoles) {
 function getPageGuardRoles(path = window.location.pathname) {
   const normalizedPath = String(path || '').replace(/\\/g, '/').toLowerCase();
   if (normalizedPath.includes('/pages/super-admin/')) return ['superadmin'];
-  if (normalizedPath.includes('/pages/college-admin/')) return ['collegeAdmin'];
+  if (normalizedPath.includes('/pages/college-admin/')) {
+    if (/\/pages\/college-admin\/(fees|fee-structures|fee-analytics)\.html$/.test(normalizedPath)) {
+      return ['collegeAdmin', 'accountant'];
+    }
+    if (/\/pages\/college-admin\/library\.html$/.test(normalizedPath)) {
+      return ['collegeAdmin', 'librarian'];
+    }
+    if (/\/pages\/college-admin\/(hostel|grievances|complaints|visitors)\.html$/.test(normalizedPath)) {
+      return ['collegeAdmin', 'warden'];
+    }
+    if (/\/pages\/college-admin\/(transport|logistics)\.html$/.test(normalizedPath)) {
+      return ['collegeAdmin', 'transport'];
+    }
+    if (/\/pages\/college-admin\/profile\.html$/.test(normalizedPath)) {
+      return ['collegeAdmin', 'accountant', 'librarian', 'warden', 'transport'];
+    }
+    return ['collegeAdmin'];
+  }
   if (normalizedPath.includes('/pages/faculty/')) return ['faculty'];
   if (normalizedPath.includes('/pages/student/')) return ['student'];
   if (normalizedPath.includes('/pages/parent/')) return ['parent'];
   if (normalizedPath.includes('/pages/messages.html') || normalizedPath.includes('/pages/ai-tools.html')) {
-    return ['superadmin', 'collegeAdmin', 'faculty', 'student', 'parent'];
+    return ['superadmin', 'collegeAdmin', 'faculty', 'student', 'parent', 'accountant', 'librarian', 'warden', 'transport'];
   }
   return null;
 }
@@ -512,13 +556,7 @@ function wrapSidebarLabels(sidebar) {
 }
 
 function getDefaultRouteForRole(role) {
-  return {
-    superadmin: '/pages/super-admin/dashboard.html',
-    collegeAdmin: '/pages/college-admin/dashboard.html',
-    faculty: '/pages/faculty/dashboard.html',
-    student: '/pages/student/dashboard.html',
-    parent: '/pages/parent/dashboard.html',
-  }[role] || '/pages/login.html';
+  return ROLE_DASHBOARDS[normalizeWebsiteRole(role)] || '/pages/login.html';
 }
 
 function normalizeLocalPath(href) {
@@ -593,9 +631,18 @@ function initSidebar() {
     fadeOutPage(() => { window.location.href = target.href; });
   };
 
+  const activeUserRole = normalizeWebsiteRole(api.getUser()?.role);
+  const isSpecialistStaff = ['accountant', 'librarian', 'warden', 'transport'].includes(activeUserRole);
   document.querySelectorAll('.nav-link').forEach(link => {
     const href = link.getAttribute('href');
     const targetPath = normalizeLocalPath(href);
+    if (isSpecialistStaff && targetPath) {
+      const allowed = getPageGuardRoles(targetPath);
+      if (allowed && !allowed.includes(activeUserRole)) {
+        link.style.display = 'none';
+        return;
+      }
+    }
     const isActive = targetPath && targetPath === currentPath;
     link.classList.toggle('active', Boolean(isActive));
     if (isActive) link.setAttribute('aria-current', 'page');
@@ -607,6 +654,21 @@ function initSidebar() {
       navigateTo(href);
     });
   });
+
+  if (isSpecialistStaff) {
+    sidebar.querySelectorAll('.nav-section-label').forEach((label) => {
+      let next = label.nextElementSibling;
+      let hasVisible = false;
+      while (next && !next.classList.contains('nav-section-label')) {
+        if (next.classList.contains('nav-link') && next.style.display !== 'none') {
+          hasVisible = true;
+          break;
+        }
+        next = next.nextElementSibling;
+      }
+      if (!hasVisible) label.style.display = 'none';
+    });
+  }
 
   hamburger?.setAttribute('aria-expanded', 'false');
   hamburger?.addEventListener('click', () => {
@@ -664,7 +726,7 @@ function initTopbar() {
   if (sid) sid.textContent = user.name || 'User';
   
   const srl = document.getElementById('sidebar-user-role');
-  if (srl) srl.textContent = ({ superadmin: 'Super Admin', collegeAdmin: 'College Admin', faculty: 'Faculty', student: 'Student', parent: 'Parent' })[user.role] || user.role;
+  if (srl) srl.textContent = ROLE_DISPLAY_LABELS[normalizeWebsiteRole(user.role)] || user.role;
 }
 
 /* ─── ANIMATED COUNTER ─── */
@@ -786,7 +848,7 @@ function getChartDefaults() {
   };
 }
 
-const CHART_COLORS = ['#4F46E5','#10B981','#F59E0B','#EF4444','#8B5CF6','#0EA5E9','#EC4899','#14B8A6'];
+const CHART_COLORS = ['#4F46E5','#10B981','#F59E0B','#EF4444','#8B5CF6','#0EA5E9','#EC4899','#14B8A6','#84CC16','#F97316'];
 const CHART_COLORS_ALPHA = CHART_COLORS.map(c => c + '22');
 
 /* ─── SCROLL ANIMATIONS (Intersection Observer) ─── */
@@ -957,12 +1019,12 @@ const erpNotificationState = {
 };
 
 function getRoleFolder(role) {
-  if (!role) return 'student';
-  const r = String(role).toLowerCase();
-  if (r.includes('super')) return 'super-admin';
-  if (r.includes('college')) return 'college-admin';
-  if (r.includes('faculty') || r.includes('teacher')) return 'faculty';
-  if (r.includes('parent')) return 'parent';
+  const norm = normalizeWebsiteRole(role);
+  if (!norm) return 'student';
+  if (norm === 'superadmin') return 'super-admin';
+  if (norm === 'collegeAdmin' || ['accountant', 'librarian', 'warden', 'transport'].includes(norm)) return 'college-admin';
+  if (norm === 'faculty') return 'faculty';
+  if (norm === 'parent') return 'parent';
   return 'student';
 }
 
@@ -1327,19 +1389,11 @@ function initAdvancedNavbar() {
   if (isMobileViewport() && !document.querySelector('.mobile-bottom-nav') && user) {
     const bottomNav = document.createElement('nav');
     bottomNav.className = 'mobile-bottom-nav';
-    const getRoleFolder = (role) => {
-      if (!role) return 'student';
-      const r = String(role).toLowerCase();
-      if (r.includes('super')) return 'super-admin';
-      if (r.includes('college')) return 'college-admin';
-      if (r.includes('faculty') || r.includes('teacher')) return 'faculty';
-      if (r.includes('parent')) return 'parent';
-      return 'student';
-    };
     const roleFolder = getRoleFolder(user.role);
+    const homeHref = getDefaultRouteForRole(user.role);
 
     bottomNav.innerHTML = `
-      <a href="/pages/${roleFolder}/dashboard.html" class="bottom-nav-link ${window.location.pathname.includes('dashboard') ? 'active' : ''}">
+      <a href="${homeHref}" class="bottom-nav-link ${window.location.pathname === homeHref || window.location.pathname.includes('dashboard') ? 'active' : ''}">
         <i class="fas fa-home"></i>
         <span>Home</span>
       </a>

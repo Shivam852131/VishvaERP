@@ -15,7 +15,7 @@ const {
 const router = express.Router();
 
 const PRIVILEGED_ROLES = new Set(['college_admin', 'super_admin']);
-const ALLOWED_ROLES = new Set(['student', 'parent', 'faculty', 'college_admin', 'super_admin']);
+const ALLOWED_ROLES = new Set(['student', 'parent', 'faculty', 'accountant', 'librarian', 'warden', 'transport', 'college_admin', 'super_admin']);
 
 function resolvePassword(supplied) {
   const value = String(supplied || '').trim();

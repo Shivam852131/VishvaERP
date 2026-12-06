@@ -33,10 +33,16 @@
 
   var ROLE_LABELS = {
     superadmin: 'Platform Super Admin',
+    super_admin: 'Platform Super Admin',
     collegeAdmin: 'College Administrator',
+    college_admin: 'College Administrator',
     faculty: 'Faculty Member',
     student: 'Student',
-    parent: 'Parent / Guardian'
+    parent: 'Parent / Guardian',
+    accountant: 'Finance Accountant',
+    librarian: 'Campus Librarian',
+    warden: 'Hostel Warden',
+    transport: 'Transport Manager'
   };
   var BLOOD_GROUPS = ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'];
   var NOTIF_ICONS = {
@@ -97,8 +103,8 @@
       return [me.designation, me.department].filter(Boolean).join(' • ') || 'Faculty Member';
     }
     if (me.role === 'parent') return 'Parent / Guardian';
-    if (me.role === 'collegeAdmin') return 'College Administrator';
-    if (me.role === 'superadmin') return 'Platform Super Admin';
+    if (me.role === 'collegeAdmin' || me.role === 'college_admin') return 'College Administrator';
+    if (me.role === 'superadmin' || me.role === 'super_admin') return 'Platform Super Admin';
     return roleLabel(me.role);
   }
 
@@ -269,10 +275,13 @@
     } else if (me.role === 'parent') {
       var children = me.children && me.children.length ? me.children : [];
       rows.push(recordRow('Linked children', children.length ? String(children.length) : null));
-    } else if (me.role === 'collegeAdmin') {
+    } else if (me.role === 'collegeAdmin' || me.role === 'college_admin') {
       rows.push(recordRow('Administration scope', 'Single campus'));
-    } else if (me.role === 'superadmin') {
+    } else if (me.role === 'superadmin' || me.role === 'super_admin') {
       rows.push(recordRow('Administration scope', 'Full platform'));
+    } else if (['accountant', 'librarian', 'warden', 'transport'].includes(me.role)) {
+      rows.push(recordRow('Designation', me.designation || roleLabel(me.role)));
+      rows.push(recordRow('Department', me.department || roleLabel(me.role)));
     }
 
     var html = rows.join('');
