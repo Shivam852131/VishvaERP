@@ -381,11 +381,23 @@ async function runSuite() {
   });
 
   await asyncTest('Google OAuth start/callback trims redirect URI and verifies HMAC state', async () => {
-    const { signGoogleOAuthState, consumeGoogleOAuthState, resolveGoogleOAuthConfig } = require('../backend/controllers/authController');
+    const {
+      signGoogleOAuthState,
+      verifyAndConsumeGoogleOAuthState,
+      consumeGoogleOAuthState,
+      resolveGoogleOAuthConfig,
+      resolveSafeOAuthReturnTarget,
+      googleStart,
+      googleExchange,
+    } = require('../backend/controllers/authController');
     const prevSecret = process.env.GOOGLE_CLIENT_SECRET;
     const prevRedirect = process.env.GOOGLE_REDIRECT_URI;
     try {
+      delete process.env.GOOGLE_REDIRECT_URI;
       process.env.GOOGLE_CLIENT_SECRET = ' synthetic-test-secret ';
+      const defaultCfg = resolveGoogleOAuthConfig();
+      assert.strictEqual(defaultCfg.redirectUri, 'https://vishvaerp.onrender.com/api/auth/google/callback');
+
       process.env.GOOGLE_REDIRECT_URI = ' https://vishvaerp.onrender.com/api/auth/google/callback/ ';
       const cfg = resolveGoogleOAuthConfig();
       assert.strictEqual(cfg.clientSecret, 'synthetic-test-secret');
@@ -395,6 +407,49 @@ async function runSuite() {
       assert.strictEqual(consumeGoogleOAuthState(state), true, 'fresh HMAC state must validate once');
       assert.strictEqual(consumeGoogleOAuthState(state), false, 'replayed HMAC state must be rejected');
       assert.strictEqual(consumeGoogleOAuthState('tampered.0.deadbeef'), false, 'tampered HMAC state must be rejected');
+
+      const webState = signGoogleOAuthState({ redirectTarget: 'https://vishvaerp.onrender.com/pages/register.html', role: 'student' });
+      const parsedState = verifyAndConsumeGoogleOAuthState(webState);
+      assert.strictEqual(parsedState.valid, true);
+      assert.strictEqual(parsedState.redirectTarget, 'https://vishvaerp.onrender.com/pages/register.html');
+      assert.strictEqual(parsedState.role, 'student');
+      assert.strictEqual(verifyAndConsumeGoogleOAuthState(webState).valid, false, 'web OAuth state must be single-use');
+
+      assert.deepStrictEqual(resolveSafeOAuthReturnTarget('vishvaerp://auth'), { target: 'vishvaerp://auth', isWeb: false });
+      assert.deepStrictEqual(
+        resolveSafeOAuthReturnTarget('https://vishvaerp.onrender.com/pages/login.html?foo=bar#baz'),
+        { target: 'https://vishvaerp.onrender.com/pages/login.html', isWeb: true }
+      );
+      assert.deepStrictEqual(
+        resolveSafeOAuthReturnTarget('https://vishvaerp.vercel.app/pages/register.html'),
+        { target: 'https://vishvaerp.vercel.app/pages/register.html', isWeb: true }
+      );
+      assert.strictEqual(resolveSafeOAuthReturnTarget('https://evil.example.com/pages/login.html'), null);
+      assert.strictEqual(resolveSafeOAuthReturnTarget('https://vishvaerp.onrender.com/pages/super-admin/dashboard.html'), null);
+      assert.strictEqual(resolveSafeOAuthReturnTarget('//evil.com/pages/login.html'), null);
+      assert.strictEqual(resolveSafeOAuthReturnTarget('javascript:alert(1)'), null);
+
+      const makeMockRes = () => {
+        const res = { statusCode: 200, redirectedTo: null, jsonBody: null };
+        res.status = (code) => { res.statusCode = code; return res; };
+        res.json = (body) => { res.jsonBody = body; return res; };
+        res.redirect = (url) => { res.redirectedTo = url; return res; };
+        return res;
+      };
+
+      const badStartRes = makeMockRes();
+      await googleStart({ query: { redirect: 'https://evil.example.com/pages/login.html' } }, badStartRes, (err) => { if (err) throw err; });
+      assert.strictEqual(badStartRes.statusCode, 400);
+
+      const okStartRes = makeMockRes();
+      await googleStart({ query: { redirect: 'https://vishvaerp.onrender.com/pages/login.html' } }, okStartRes, (err) => { if (err) throw err; });
+      assert.ok(okStartRes.redirectedTo && okStartRes.redirectedTo.startsWith('https://accounts.google.com/'), 'valid web OAuth start must redirect to Google');
+      const authUrl = new URL(okStartRes.redirectedTo);
+      assert.strictEqual(authUrl.searchParams.get('redirect_uri'), 'https://vishvaerp.onrender.com/api/auth/google/callback');
+
+      const badExRes = makeMockRes();
+      await googleExchange({ body: { code: 'tampered.code' } }, badExRes, (err) => { if (err) throw err; });
+      assert.strictEqual(badExRes.statusCode, 401);
     } finally {
       if (prevSecret !== undefined) process.env.GOOGLE_CLIENT_SECRET = prevSecret; else delete process.env.GOOGLE_CLIENT_SECRET;
       if (prevRedirect !== undefined) process.env.GOOGLE_REDIRECT_URI = prevRedirect; else delete process.env.GOOGLE_REDIRECT_URI;

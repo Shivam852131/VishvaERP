@@ -652,6 +652,9 @@
           GitHub
         </button>
       </div>
+      <div style="text-align:center;margin-top:-6px;margin-bottom:10px">
+        <button type="button" id="googleRedirectLink" onclick="startGoogleOAuthRedirect()" style="background:none;border:none;color:#4F46E5;font-size:11px;font-weight:600;cursor:pointer;text-decoration:underline">Or continue with Google redirect</button>
+      </div>
 
       <div class="back-home"><a href="../index.html"><i class="fas fa-arrow-left" style="margin-right:4px"></i>Back to Homepage</a></div>
     </div>
@@ -871,7 +874,9 @@
 
   // ── Auto-Session Check ──
   document.addEventListener('DOMContentLoaded', () => {
-    checkActiveSession();
+    handleGoogleOAuthCallbackReturn().then((handled) => {
+      if (!handled) checkActiveSession();
+    });
     // The demo credential panel is only rendered when the server allows it.
     loadPublicConfig().then(() => {
       if (demoAccountsAllowed) fillCurrentDemoAccount(true);
@@ -1163,9 +1168,20 @@
   });
 
   // Shared post-login redirect (password, OTP and Google sign-in all use this)
-  function redirectToDashboard(data) {
+  function saveAuthSession(data) {
+    localStorage.setItem('erp_token', data.token);
+    localStorage.setItem('erp_user', JSON.stringify(data.user));
+    localStorage.setItem('token', data.token);
+    localStorage.setItem('user', JSON.stringify(data.user));
+    if (data.refreshToken) {
+      localStorage.setItem('erp_refresh_token', data.refreshToken);
+      localStorage.setItem('refreshToken', data.refreshToken);
+    }
+  }
+
+  function redirectToDashboard(data, explicitRedirect) {
     const params = new URLSearchParams(window.location.search);
-    const redirectUrl = params.get('redirect');
+    const redirectUrl = explicitRedirect || params.get('redirect');
     const role = data.user?.role;
 
     const defaultUrl = (role === 'collegeAdmin' && data.subscriptionActive === false)
@@ -1435,6 +1451,73 @@
   }
 
   // ── Social Login ──
+  const GOOGLE_REDIRECT_BTN_HTML = '<button type="button" class="social-btn" onclick="startGoogleOAuthRedirect()" style="width:100%"><svg viewBox="0 0 24 24" width="16" height="16"><path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"/><path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/><path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z"/><path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z"/></svg> Google</button>';
+
+  function getGoogleOAuthReturnUrl() {
+    if (window.location.protocol === 'file:') {
+      return `${window.BACKEND_ORIGIN || 'https://vishvaerp.onrender.com'}/pages/login.html`;
+    }
+    return `${window.location.origin}${window.location.pathname}`;
+  }
+
+  function startGoogleOAuthRedirect() {
+    const params = new URLSearchParams(window.location.search);
+    const nextUrl = params.get('redirect');
+    if (nextUrl) {
+      const safeNext = getSafeRedirectUrl(nextUrl, '');
+      if (safeNext) sessionStorage.setItem('vishva_oauth_post_redirect', safeNext);
+    }
+    window.location.href = `${API_URL}/auth/google/start?redirect=${encodeURIComponent(getGoogleOAuthReturnUrl())}`;
+  }
+
+  async function handleGoogleOAuthCallbackReturn() {
+    const params = new URLSearchParams(window.location.search);
+    const oauthCode = params.get('oauth_code');
+    const oauthError = params.get('oauth_error');
+    if (!oauthCode && !oauthError) return false;
+
+    params.delete('oauth_code');
+    params.delete('oauth_error');
+    const qs = params.toString();
+    window.history.replaceState({}, document.title, `${window.location.pathname}${qs ? `?${qs}` : ''}${window.location.hash || ''}`);
+
+    if (oauthError) {
+      showError(oauthError);
+      return false;
+    }
+
+    hideMessages();
+    showSuccess('Completing Google sign-in...');
+    try {
+      const res = await fetch(`${API_URL}/auth/google/exchange`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Client-Dialect': 'website' },
+        body: JSON.stringify({ code: oauthCode }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.token) {
+        throw new Error(data.message || 'Google sign-in failed. Please try again.');
+      }
+
+      saveAuthSession(data);
+      const savedPostRedirect = sessionStorage.getItem('vishva_oauth_post_redirect') || '';
+      sessionStorage.removeItem('vishva_oauth_post_redirect');
+      showSuccess(`Welcome, ${data.user.name || 'User'}! Redirecting...`);
+      setTimeout(() => redirectToDashboard(data, savedPostRedirect), 750);
+      return true;
+    } catch (err) {
+      hideMessages();
+      showError(err.message || 'Google sign-in failed. Please try again.');
+      return false;
+    }
+  }
+
+  function activateGoogleRedirectButton() {
+    googleReady = false;
+    const wrap = document.getElementById('googleSignInBtn');
+    if (wrap) wrap.innerHTML = GOOGLE_REDIRECT_BTN_HTML;
+  }
+
   function socialLogin(provider) {
     if (provider === 'google') {
       const renderedBtn = document.querySelector('#googleSignInBtn div[role="button"]');
@@ -1442,13 +1525,13 @@
         renderedBtn.click();
         return;
       }
-      showToast('Google Sign-In could not load. Check your internet connection and reload the page.', 'error');
+      startGoogleOAuthRedirect();
     } else {
       showToast(`${provider.charAt(0).toUpperCase() + provider.slice(1)} single sign-on is active for enterprise domains.`, 'info');
     }
   }
 
-  // ═══════ GOOGLE SIGN-IN (Google Identity Services) ═══════
+  // ═══════ GOOGLE SIGN-IN (Google Identity Services + Redirect Fallback) ═══════
   let googleReady = false;
   let googleSigningIn = false;
 
@@ -1463,12 +1546,15 @@
         callback: handleGoogleSignIn,
         auto_select: false,
         error_callback: (error) => {
-          const messages = {
-            popup_failed_to_open: 'Your browser blocked the Google pop-up. Allow pop-ups for this site and try again.',
-            popup_closed: 'Google sign-in window was closed before finishing. Please try again.',
-            opt_out_or_no_session: 'Google sign-in is unavailable for this browser session. Sign in with your email and password instead.',
-          };
-          showError(messages[error?.type] || 'Google sign-in could not start. Please try again or sign in with your email and password.');
+          if (error?.type === 'popup_failed_to_open' || error?.type === 'opt_out_or_no_session') {
+            startGoogleOAuthRedirect();
+            return;
+          }
+          if (error?.type === 'popup_closed') {
+            showError('Google sign-in window was closed before finishing. Please try again.');
+            return;
+          }
+          showError('Google pop-up could not start. Click "Or continue with Google redirect" below.');
         },
       });
 
@@ -1489,19 +1575,20 @@
       checkGoogleOrigin();
     } catch (err) {
       console.error('[Google Sign-In] Failed to render button:', err);
+      activateGoogleRedirectButton();
     }
   }
   initGoogleSignIn();
 
-  // Asks the backend whether Google accepts this origin (Google Cloud Console >
-  // Authorized JavaScript origins). When it does not, Google silently refuses to
-  // render a working button - so we surface an actionable error instead.
+  // Switches the primary Google button to OAuth redirect when this origin is not
+  // listed in Google Cloud Console > Authorized JavaScript origins.
   async function checkGoogleOrigin() {
-    const blockedMsg = (origin) => `Google sign-in is blocked: ${origin} is not in "Authorized JavaScript origins" for this Google Client ID. Add it in Google Cloud Console > APIs & Services > Credentials, then reload.`;
-
     try {
       const cached = JSON.parse(sessionStorage.getItem('google_origin_check') || 'null');
-      if (cached && cached.allowed === false) showError(blockedMsg(window.location.origin));
+      if (cached && cached.allowed === false) {
+        activateGoogleRedirectButton();
+        return;
+      }
       if (cached && cached.allowed === true && Date.now() - cached.checkedAt < 60 * 60 * 1000) return;
 
       const res = await fetch(`${API_URL}/auth/google-origin-check`, {
@@ -1513,7 +1600,7 @@
       if (!res.ok || typeof data.allowed !== 'boolean') return;
 
       sessionStorage.setItem('google_origin_check', JSON.stringify({ allowed: data.allowed, checkedAt: Date.now() }));
-      if (data.allowed === false) showError(blockedMsg(window.location.origin));
+      if (data.allowed === false) activateGoogleRedirectButton();
     } catch (err) {
       // Diagnostic only - never block the sign-in flow.
     }
@@ -1547,14 +1634,7 @@
         throw new Error(data.message || 'Google sign-in failed. Please try again.');
       }
 
-      localStorage.setItem('erp_token', data.token);
-      localStorage.setItem('erp_user', JSON.stringify(data.user));
-      localStorage.setItem('token', data.token);
-      localStorage.setItem('user', JSON.stringify(data.user));
-      if (data.refreshToken) {
-        localStorage.setItem('erp_refresh_token', data.refreshToken);
-        localStorage.setItem('refreshToken', data.refreshToken);
-      }
+      saveAuthSession(data);
 
       showSuccess(`Welcome, ${data.user.name || 'User'}! Redirecting...`);
       setTimeout(() => redirectToDashboard(data), 750);

@@ -1,5 +1,5 @@
 const express = require('express');
-const { register, login, logout, refreshToken, forgotPassword, resetPassword, getMe, updateProfile, changePassword, sendOTPHandler, verifyOTPLogin, sendVerificationOTP, verifyEmail, checkDevice, googleLogin, googleStart, googleCallback, googleOriginCheck, sendPhoneOTP, verifyPhoneOTP, downloadTicket } = require('../controllers/authController');
+const { register, login, logout, refreshToken, forgotPassword, resetPassword, getMe, updateProfile, changePassword, sendOTPHandler, verifyOTPLogin, sendVerificationOTP, verifyEmail, checkDevice, googleLogin, googleStart, googleCallback, googleExchange, googleOriginCheck, sendPhoneOTP, verifyPhoneOTP, downloadTicket } = require('../controllers/authController');
 const { protect } = require('../middleware/auth');
 const { authLimiter, loginLimiter, registerLimiter, otpSendLimiter, otpSendIpLimiter, otpVerifyLimiter, googleAuthLimiter } = require('../middleware/rateLimiter');
 const { body } = require('express-validator');
@@ -31,6 +31,7 @@ router.post('/google-login', googleAuthLimiter || authLimiter, googleLogin);
 router.post('/google', googleAuthLimiter || authLimiter, googleLogin);
 router.get('/google/start', googleAuthLimiter || authLimiter, googleStart);
 router.get('/google/callback', googleCallback);
+router.post('/google/exchange', googleAuthLimiter || authLimiter, googleExchange);
 router.post('/google-origin-check', googleOriginCheck);
 
 router.post('/refresh-token', authLimiter, refreshToken);
