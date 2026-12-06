@@ -2,7 +2,7 @@ const crypto = require('crypto');
 const express = require('express');
 const multer = require('multer');
 const mongoose = require('mongoose');
-const xlsx = require('xlsx');
+const { readWorkbookSheets } = require('../services/importService');
 const asyncHandler = require('../middleware/asyncHandler');
 const { protect } = require('../middleware/auth');
 const { authorize, requireCollegeAccess, collegeFilter, canonicalRole } = require('../middleware/rbac');
@@ -428,11 +428,14 @@ examPrepRouter.post('/questions/upload', authorize(...STAFF_ROLES), (req, res, n
       return sendErr(res, req, 'Invalid JSON question file.', 400);
     }
   } else if (name.endsWith('.xlsx') || name.endsWith('.xlsm') || name.endsWith('.xls') || mime.includes('sheet')) {
-    const wb = xlsx.read(file.buffer, { type: 'buffer' });
-    for (const sheetName of wb.SheetNames || []) {
-      sheets.push(sheetName);
-      const rows = xlsx.utils.sheet_to_json(wb.Sheets[sheetName], { defval: '' });
-      rawRows.push(...rows);
+    try {
+      const parsedBook = await readWorkbookSheets(file.buffer, 500);
+      for (const sheet of parsedBook.sheets) {
+        sheets.push(sheet.name);
+        rawRows.push(...sheet.rows);
+      }
+    } catch (sheetErr) {
+      return sendErr(res, req, sheetErr.message || 'Unable to parse spreadsheet file.', 400);
     }
   } else if (name.endsWith('.csv') || name.endsWith('.txt') || mime.includes('csv') || mime.includes('text')) {
     const lines = file.buffer.toString('utf8').split(/\r?\n/).filter((l) => l.trim());

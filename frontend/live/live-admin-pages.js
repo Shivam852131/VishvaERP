@@ -28,6 +28,16 @@
     if (el) el.innerHTML = value;
   }
 
+  function setSelectOptions(target, html) {
+    const el = typeof target === 'string' ? byId(target) : target;
+    if (!el) return;
+    const prev = el.value;
+    el.innerHTML = html;
+    if (prev && Array.from(el.options).some((opt) => opt.value === prev)) {
+      el.value = prev;
+    }
+  }
+
   function escapeHTML(value) {
     return String(value ?? '')
       .replace(/&/g, '&amp;')
@@ -3833,11 +3843,11 @@
   }
 
   async function initCollegeAdminSubscriptionPage() {
-    await ensureRealtime();
+    ensureRealtime().catch(() => {});
   }
 
   async function initCollegeAdminAttendancePage() {
-    await ensureRealtime();
+    ensureRealtime().catch(() => {});
   }
 
   async function initCollegeAdminDashboardPage() {
@@ -4318,7 +4328,7 @@
       await window.__initCollegeAdminFees();
       return;
     }
-    await ensureRealtime();
+    ensureRealtime().catch(() => {});
     const searchInput = cloneById('feeSearch');
     const statusFilter = cloneById('feeStatusFilter');
     const exportBtn = cloneById('exportFeesBtn');
@@ -4858,7 +4868,7 @@
   }
 
   async function initCollegeAdminFeeStructuresPage() {
-    await ensureRealtime();
+    ensureRealtime().catch(() => {});
     const searchInput = cloneById('structureSearch');
     const statusFilter = cloneById('statusFilter');
     const exportBtn = cloneById('exportStructuresBtn');
@@ -5601,15 +5611,8 @@
     }
 
     function fillFacultySelect() {
-      const select = byId('cFaculty');
-      if (select) {
-        select.innerHTML = '<option value="">Select Faculty</option>' + faculty.map((item) => `<option value="${item._id}">${escapeHTML(item.name)}</option>`).join('');
-      }
-
-      const ttFaculty = byId('ttFaculty');
-      if (ttFaculty) {
-        ttFaculty.innerHTML = '<option value="">Select Faculty</option>' + faculty.map((item) => `<option value="${item._id}">${escapeHTML(item.name)}${item.department ? ` • ${escapeHTML(item.department)}` : ''}</option>`).join('');
-      }
+      setSelectOptions('cFaculty', '<option value="">Select Faculty</option>' + faculty.map((item) => `<option value="${item._id}">${escapeHTML(item.name)}</option>`).join(''));
+      setSelectOptions('ttFaculty', '<option value="">Select Faculty</option>' + faculty.map((item) => `<option value="${item._id}">${escapeHTML(item.name)}${item.department ? ` • ${escapeHTML(item.department)}` : ''}</option>`).join(''));
 
       const facultyFilter = byId('timetableFacultyFilter');
       if (facultyFilter) {
@@ -5619,9 +5622,7 @@
     }
 
     function fillTimetableSubjectSelect() {
-      const select = byId('ttSubject');
-      if (!select) return;
-      select.innerHTML = '<option value="">Select Subject</option>' + subjects.map((item) => `<option value="${item._id}">${escapeHTML(item.code || '')} - ${escapeHTML(item.name)} • ${escapeHTML(item.courseId?.department || '-')} Sem ${item.semester || '-'}</option>`).join('');
+      setSelectOptions('ttSubject', '<option value="">Select Subject</option>' + subjects.map((item) => `<option value="${item._id}">${escapeHTML(item.code || '')} - ${escapeHTML(item.name)} • ${escapeHTML(item.courseId?.department || '-')} Sem ${item.semester || '-'}</option>`).join(''));
     }
 
     function batchKeyFor(item) {
@@ -6005,9 +6006,7 @@
 
     function setHostelOptions() {
       const options = '<option value="">Select hostel</option>' + hostels.map((item) => `<option value="${item._id}">${escapeHTML(item.name)}</option>`).join('');
-      if (byId('roomHostelSelect')) byId('roomHostelSelect').innerHTML = options;
-      if (byId('hostelSelectAllocate')) byId('hostelSelectAllocate').innerHTML = options;
-      if (byId('deallocateHostelSelect')) byId('deallocateHostelSelect').innerHTML = options;
+      ['roomHostelSelect', 'hostelSelectAllocate', 'deallocateHostelSelect'].forEach((id) => setSelectOptions(id, options));
     }
 
     function renderRoutes() {
@@ -6754,7 +6753,7 @@
     async function loadSubjects() {
       const res = await window.api.request('/academics/subjects', { silent: true });
       subjects = res.subjects || [];
-      if (subjectSelect) subjectSelect.innerHTML = subjects.map((item) => `<option value="${item._id}">${escapeHTML(item.name)} (${escapeHTML(item.code)})</option>`).join('');
+      setSelectOptions(subjectSelect, subjects.map((item) => `<option value="${item._id}">${escapeHTML(item.name)} (${escapeHTML(item.code)})</option>`).join(''));
       await loadMarks();
     }
 
@@ -6906,7 +6905,7 @@
         window.api.request('/academics/assignments', { silent: true }),
       ]);
       subjects = subjectRes.subjects || [];
-      if (subjectSelect) subjectSelect.innerHTML = subjects.map((item) => `<option value="${item._id}">${escapeHTML(item.name)} (${escapeHTML(item.code)})</option>`).join('');
+      setSelectOptions(subjectSelect, subjects.map((item) => `<option value="${item._id}">${escapeHTML(item.name)} (${escapeHTML(item.code)})</option>`).join(''));
       assignments = await Promise.all((assignmentRes.assignments || []).map(async (item) => {
         const [submissionRes, studentRes] = await Promise.all([
           window.api.request(`/academics/assignments/${item._id}/submissions`, { silent: true }),
@@ -7335,7 +7334,7 @@
     applyStoredLogo();
     const user = getUser();
     if (!user) return;
-    await ensureRealtime();
+    ensureRealtime().catch((err) => console.warn('[Realtime] Non-blocking startup error:', err?.message || err));
     const path = window.location.pathname;
     if (path.endsWith('/pages/super-admin/dashboard.html')) return initSuperAdminDashboardPage();
     if (path.endsWith('/pages/super-admin/audit-logs.html')) return initSuperAdminAuditLogsPage();

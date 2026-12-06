@@ -354,6 +354,32 @@ async function runSuite() {
     }
   });
 
+  await asyncTest('importService parses .xlsx & .csv via ExcelJS and rejects legacy binary .xls', async () => {
+    const ExcelJS = require('exceljs');
+    const importService = require('../backend/services/importService');
+
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet('Quiz');
+    ws.addRow(['question', 'option_a', 'option_b', 'correct', 'marks']);
+    ws.addRow(['2+2=?', '3', '4', 'b', 2]);
+    const xlsxBuf = Buffer.from(await wb.xlsx.writeBuffer());
+    const r1 = await importService.parseSpreadsheet(xlsxBuf, { unit: 'Math' });
+    assert.strictEqual(r1.questions.length, 1);
+    assert.strictEqual(r1.questions[0].questionText, '2+2=?');
+    assert.strictEqual(r1.questions[0].correctAnswer, '4');
+
+    const csvBuf = Buffer.from('question,option_a,option_b,correct,marks\nCapital of India?,Delhi,Mumbai,a,1\n', 'utf8');
+    const r2 = await importService.parseSpreadsheet(csvBuf);
+    assert.strictEqual(r2.questions.length, 1);
+    assert.strictEqual(r2.questions[0].questionText, 'Capital of India?');
+    assert.strictEqual(r2.questions[0].correctAnswer, 'Delhi');
+
+    await assert.rejects(
+      () => importService.readWorkbookSheets(Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0x00])),
+      /not supported/i
+    );
+  });
+
   console.log('\n===============================================================');
   console.log(` SUMMARY: ${passed} of ${total} Wave 0 tests passed (${Math.round((passed / total) * 100)}%)`);
   console.log('===============================================================\n');

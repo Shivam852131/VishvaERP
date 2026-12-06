@@ -445,20 +445,29 @@ const getDatabaseStats = asyncHandler(async (req, res) => {
     const dbStats = await db.command({ dbStats: 1 });
     const collections = await db.listCollections().toArray();
 
-    // Get per-collection document counts
-    const collectionStats = await Promise.all(
-      collections.map(async (col) => {
-        const count = await db.collection(col.name).countDocuments();
-        const stats = await db.command({ collStats: col.name });
-        return {
-          name: col.name,
-          count,
-          sizeMB: (stats.size / (1024 * 1024)).toFixed(2),
-          avgDocSize: stats.avgObjSize ? Math.round(stats.avgObjSize) : 0,
-          indexes: stats.nindexes || 0,
-        };
-      })
-    );
+    // Batch collStats in small chunks so inspecting dozens of collections does not saturate the DB pool.
+    // collStats already reports document counts, avoiding a second full round-trip per collection.
+    const collectionStats = [];
+    const batchSize = 8;
+    for (let i = 0; i < collections.length; i += batchSize) {
+      const chunk = collections.slice(i, i + batchSize);
+      const batch = await Promise.all(
+        chunk.map(async (col) => {
+          const stats = await db.command({ collStats: col.name });
+          const count = typeof stats.count === 'number'
+            ? stats.count
+            : await db.collection(col.name).estimatedDocumentCount();
+          return {
+            name: col.name,
+            count,
+            sizeMB: (stats.size / (1024 * 1024)).toFixed(2),
+            avgDocSize: stats.avgObjSize ? Math.round(stats.avgObjSize) : 0,
+            indexes: stats.nindexes || 0,
+          };
+        })
+      );
+      collectionStats.push(...batch);
+    }
 
     res.json({
       success: true,

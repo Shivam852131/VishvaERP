@@ -1,0 +1,2 @@
+# Historical default fallback secret already removed in hardening commit 4405f12
+85d714db130afc9dd8a7eb57b5f7e14dc9030b89:backend/utils/encryption.js:generic-api-key:8

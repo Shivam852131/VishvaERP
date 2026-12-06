@@ -3,7 +3,7 @@ require('dotenv').config();
 
 module.exports = defineConfig({
   testDir: './tests/e2e',
-  timeout: 300000,
+  timeout: 180000,
   expect: {
     timeout: 15000,
   },
@@ -12,6 +12,8 @@ module.exports = defineConfig({
   reporter: [['list'], ['html', { open: 'never' }]],
   use: {
     baseURL: process.env.E2E_BASE_URL || `http://localhost:${process.env.PORT || 3000}`,
+    actionTimeout: 45000,
+    navigationTimeout: 45000,
     headless: process.env.PW_HEADLESS === 'false' ? false : true,
     ...(process.env.PW_CHANNEL ? { channel: process.env.PW_CHANNEL } : {}),
     trace: 'retain-on-failure',

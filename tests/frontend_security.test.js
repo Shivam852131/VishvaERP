@@ -428,6 +428,29 @@ runTest('Website downloads use short-lived tickets (zero ?token= or bare /api/ w
   assert.strictEqual(/collegeAdmin|superadmin/i.test(selectMatch[0]), false, 'verifyRole dropdown must not offer admin roles');
 });
 
+runTest('Google Sign-In uses same-origin-allow-popups COOP, non-deprecated PWA meta, and avoids defaulting role to faculty in prod', () => {
+  const frontendRoot = path.resolve(__dirname, '../frontend');
+  const vercel = JSON.parse(fs.readFileSync(path.join(frontendRoot, 'vercel.json'), 'utf8'));
+  const headers = (vercel.headers || []).flatMap((entry) => entry.headers || []);
+  const coop = headers.find((h) => h.key.toLowerCase() === 'cross-origin-opener-policy');
+  assert.strictEqual(coop && coop.value, 'same-origin-allow-popups', 'vercel.json must allow Google popup postMessage');
+
+  const serverSrc = fs.readFileSync(path.resolve(__dirname, '../backend/server.js'), 'utf8');
+  assert.ok(serverSrc.includes("policy: 'same-origin-allow-popups'"), 'backend Helmet must set COOP same-origin-allow-popups');
+
+  for (const page of ['pages/login.html', 'pages/register.html']) {
+    const html = fs.readFileSync(path.join(frontendRoot, page), 'utf8');
+    assert.ok(html.includes('<meta name="mobile-web-app-capable" content="yes">'), `${page} must include mobile-web-app-capable`);
+  }
+
+  const loginHtml = fs.readFileSync(path.join(frontendRoot, 'pages/login.html'), 'utf8');
+  assert.strictEqual(
+    /body:\s*JSON\.stringify\(\{\s*credential,\s*role:\s*selectedRole\s*\}\)/.test(loginHtml),
+    false,
+    'login.html must not force demo default selectedRole=faculty during production Google Sign-In'
+  );
+});
+
 console.log('\n===============================================================');
 console.log(` SUMMARY: ${passedTests} of ${totalTests} frontend security tests passed (${Math.round((passedTests/totalTests)*100)}%)`);
 console.log('===============================================================\n');

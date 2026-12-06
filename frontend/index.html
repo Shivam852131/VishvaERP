@@ -949,7 +949,7 @@
                 <div class="lp-install-option-icon apk-pulse"><i class="fab fa-android"></i></div>
                 <div><strong>Android APK</strong><span>Full native shell for power users.</span></div>
               </div>
-              <a href="https://shivam852131.github.io/Vishva-ERP-App" download class="lp-install-btn lp-install-btn-glow" id="apkDownloadBtn">
+              <a href="https://github.com/Shivam852131/Vishva-ERP-App/releases/latest" target="_blank" rel="noopener noreferrer" class="lp-install-btn lp-install-btn-glow" id="apkDownloadBtn">
                 <span class="apk-btn-text"><i class="fas fa-download"></i> Download APK</span>
                 <span class="apk-btn-progress" style="display:none"><span class="apk-progress-spinner"></span> Downloading...</span>
                 <span class="apk-btn-done" style="display:none"><i class="fas fa-check-circle"></i> Downloaded</span>
@@ -960,9 +960,9 @@
               <p><strong>iOS:</strong> Tap Share in Safari, then "Add to Home Screen" to install.</p>
             </div>
             <div class="lp-install-version">
-              <span><i class="fas fa-code-branch"></i> v2.1.0</span>
-              <span><i class="fas fa-file"></i> ~15 MB</span>
-              <span><i class="fas fa-clock"></i> Updated Jul 2026</span>
+              <span id="apkVersionLabel"><i class="fas fa-code-branch"></i> v4.0.2</span>
+              <span id="apkSizeLabel"><i class="fas fa-file"></i> ~111 MB</span>
+              <span id="apkUpdatedLabel"><i class="fas fa-clock"></i> Updated Dec 2026</span>
             </div>
             <div class="lp-install-platforms">
               <i class="fab fa-apple"></i>
@@ -1100,6 +1100,63 @@
   (function() {
     var apkBtn = document.getElementById('apkDownloadBtn');
     if (!apkBtn) return;
+
+    function parseSemver(tag) {
+      var m = String(tag || '').trim().replace(/^v/i, '').match(/^(\d+)\.(\d+)\.(\d+)/);
+      return m ? [parseInt(m[1], 10), parseInt(m[2], 10), parseInt(m[3], 10)] : null;
+    }
+
+    function isAtLeastVersion(tag, minVer) {
+      var parsed = parseSemver(tag);
+      if (!parsed) return false;
+      for (var i = 0; i < 3; i++) {
+        if (parsed[i] > minVer[i]) return true;
+        if (parsed[i] < minVer[i]) return false;
+      }
+      return true;
+    }
+
+    (function hydrateLatestApkRelease() {
+      if (typeof fetch !== 'function') return;
+      var MIN_VERSION = [4, 0, 2];
+      var MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+      fetch('https://api.github.com/repos/Shivam852131/Vishva-ERP-App/releases/latest', {
+        headers: { 'Accept': 'application/vnd.github+json' }
+      })
+        .then(function(res) { return res.ok ? res.json() : null; })
+        .then(function(release) {
+          if (!release || !isAtLeastVersion(release.tag_name, MIN_VERSION)) return;
+          var assets = Array.isArray(release.assets) ? release.assets : [];
+          var apkAsset = assets.find(function(asset) {
+            return asset && typeof asset.name === 'string' && /\.apk$/i.test(asset.name) && /^https:\/\//i.test(asset.browser_download_url || '');
+          });
+          if (apkAsset) {
+            apkBtn.href = apkAsset.browser_download_url;
+            apkBtn.setAttribute('download', apkAsset.name);
+            apkBtn.removeAttribute('target');
+            apkBtn.removeAttribute('rel');
+          }
+          var verEl = document.getElementById('apkVersionLabel');
+          var sizeEl = document.getElementById('apkSizeLabel');
+          var updatedEl = document.getElementById('apkUpdatedLabel');
+          if (verEl && release.tag_name) {
+            var cleanTag = release.tag_name.charAt(0).toLowerCase() === 'v' ? release.tag_name : 'v' + release.tag_name;
+            verEl.innerHTML = '<i class="fas fa-code-branch"></i> ';
+            verEl.appendChild(document.createTextNode(cleanTag));
+          }
+          if (sizeEl && apkAsset && typeof apkAsset.size === 'number' && apkAsset.size > 0) {
+            var mb = Math.round(apkAsset.size / (1024 * 1024));
+            sizeEl.innerHTML = '<i class="fas fa-file"></i> ~' + mb + ' MB';
+          }
+          if (updatedEl && release.published_at) {
+            var dt = new Date(release.published_at);
+            if (!isNaN(dt.getTime())) {
+              updatedEl.innerHTML = '<i class="fas fa-clock"></i> Updated ' + MONTH_NAMES[dt.getUTCMonth()] + ' ' + dt.getUTCFullYear();
+            }
+          }
+        })
+        .catch(function() { /* Keep static v4.0.2 fallback if offline or release not yet published */ });
+    })();
 
     apkBtn.addEventListener('click', function(e) {
       var textEl = apkBtn.querySelector('.apk-btn-text');

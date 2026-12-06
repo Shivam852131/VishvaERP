@@ -1,11 +1,12 @@
 /**
  * importService — parses uploaded question sets into normalized question objects.
- * Supports Excel/CSV (local, via xlsx), PDF (local text extraction via pdf-parse),
+ * Supports Excel/CSV (local, via exceljs), PDF (local text extraction via pdf-parse),
  * and images (via OpenAI Vision). Text/PDF/image extraction is AI-assisted and
  * returns a preview that the caller confirms before saving to the QuestionBank.
  */
 
-const XLSX = require('xlsx');
+const { Readable } = require('stream');
+const ExcelJS = require('exceljs');
 const aiService = require('./aiService');
 
 // Canonical template columns for Excel/CSV import.
@@ -121,26 +122,108 @@ function normalizeRow(row, defaults = {}) {
 // otherwise exhaust CPU and memory (denial of service) during parsing.
 const MAX_IMPORT_ROWS = 20000;
 
-function parseSpreadsheet(buffer, defaults = {}) {
-  const wb = XLSX.read(buffer, { type: 'buffer' });
-  const sheet = wb.Sheets[wb.SheetNames[0]];
-  if (!sheet) {
+function extractCellValue(value) {
+  if (value === null || value === undefined) return '';
+  if (value instanceof Date) return value.toISOString();
+  if (typeof value === 'object') {
+    if (Array.isArray(value.richText)) {
+      return value.richText.map((part) => part.text || '').join('');
+    }
+    if (Object.prototype.hasOwnProperty.call(value, 'result')) {
+      return extractCellValue(value.result);
+    }
+    if (typeof value.text === 'string') return value.text;
+    if (typeof value.hyperlink === 'string') return value.text || value.hyperlink;
+  }
+  return value;
+}
+
+function sheetToRowObjects(worksheet, maxRows = MAX_IMPORT_ROWS) {
+  const headerRow = worksheet.getRow(1);
+  const headers = [];
+  let maxCol = 0;
+  headerRow.eachCell({ includeEmpty: false }, (cell, colNumber) => {
+    const label = String(extractCellValue(cell.value) ?? '').trim();
+    if (label) {
+      headers[colNumber] = label;
+      if (colNumber > maxCol) maxCol = colNumber;
+    }
+  });
+  if (!maxCol) return { rows: [], totalRows: 0 };
+
+  const rows = [];
+  const totalDataRows = Math.max(0, worksheet.rowCount - 1);
+  const limit = Math.min(worksheet.rowCount, maxRows + 1);
+  for (let r = 2; r <= limit; r += 1) {
+    const row = worksheet.getRow(r);
+    const obj = {};
+    let hasValue = false;
+    for (let c = 1; c <= maxCol; c += 1) {
+      const header = headers[c];
+      if (!header) continue;
+      const cellVal = extractCellValue(row.getCell(c).value);
+      obj[header] = cellVal;
+      if (cellVal !== '' && cellVal !== null && cellVal !== undefined) {
+        hasValue = true;
+      }
+    }
+    if (hasValue) rows.push(obj);
+  }
+  return { rows, totalRows: totalDataRows };
+}
+
+function isZipBuffer(buffer) {
+  return Buffer.isBuffer(buffer) && buffer.length >= 4 && buffer[0] === 0x50 && buffer[1] === 0x4b;
+}
+
+function isLegacyOleBuffer(buffer) {
+  return Buffer.isBuffer(buffer) && buffer.length >= 4
+    && buffer[0] === 0xd0 && buffer[1] === 0xcf && buffer[2] === 0x11 && buffer[3] === 0xe0;
+}
+
+async function readWorkbookSheets(buffer, maxRowsPerSheet = MAX_IMPORT_ROWS) {
+  if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
+    return { sheets: [], totalRows: 0 };
+  }
+  if (isLegacyOleBuffer(buffer)) {
+    throw new Error('Legacy binary .xls files are not supported; please re-save as .xlsx or .csv.');
+  }
+
+  const workbook = new ExcelJS.Workbook();
+  if (isZipBuffer(buffer)) {
+    await workbook.xlsx.load(buffer);
+  } else {
+    const ws = await workbook.csv.read(Readable.from([buffer]));
+    const parsed = sheetToRowObjects(ws, maxRowsPerSheet);
+    return {
+      sheets: [{ name: ws.name || 'Sheet1', rows: parsed.rows }],
+      totalRows: parsed.totalRows,
+    };
+  }
+
+  const sheets = [];
+  let totalRows = 0;
+  for (const ws of workbook.worksheets) {
+    const parsed = sheetToRowObjects(ws, maxRowsPerSheet);
+    totalRows += parsed.totalRows;
+    sheets.push({ name: ws.name, rows: parsed.rows });
+  }
+  return { sheets, totalRows };
+}
+
+async function parseSpreadsheet(buffer, defaults = {}) {
+  const { sheets, totalRows } = await readWorkbookSheets(buffer, MAX_IMPORT_ROWS);
+  if (!sheets.length) {
     return { questions: [], totalRows: 0 };
   }
-  // `!ref` holds the used range of the sheet ("A1:Z20000").
-  const ref = sheet['!ref'];
-  let rowLimit = MAX_IMPORT_ROWS;
-  if (ref) {
-    const range = XLSX.utils.decode_range(ref);
-    const available = range.e.r - range.s.r + 1;
-    if (available > 0 && available < rowLimit) {
-      rowLimit = available;
-    }
-  }
-  const rows = XLSX.utils.sheet_to_json(sheet, { defval: '', blankrows: false, range: 0 });
-  const cappedRows = rows.slice(0, rowLimit);
-  const questions = cappedRows.map(r => normalizeRow(r, defaults)).filter(Boolean);
-  return { questions, totalRows: rows.length, truncated: rows.length > cappedRows.length };
+  const rows = sheets[0].rows || [];
+  const cappedRows = rows.slice(0, MAX_IMPORT_ROWS);
+  const questions = cappedRows.map((r) => normalizeRow(r, defaults)).filter(Boolean);
+  return {
+    questions,
+    totalRows: Math.max(totalRows, rows.length),
+    truncated: totalRows > cappedRows.length || rows.length > cappedRows.length,
+  };
 }
 
 // Parse a PDF: extract text locally, then AI-parse into structured questions.
@@ -175,4 +258,12 @@ function buildTemplateCsv() {
   return example.join('\n');
 }
 
-module.exports = { parseSpreadsheet, parsePdf, parseImage, buildTemplateCsv, TEMPLATE_HEADERS, normalizeRow };
+module.exports = {
+  parseSpreadsheet,
+  readWorkbookSheets,
+  parsePdf,
+  parseImage,
+  buildTemplateCsv,
+  TEMPLATE_HEADERS,
+  normalizeRow,
+};
