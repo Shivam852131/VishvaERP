@@ -718,7 +718,23 @@
     || ((window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') ? '' : 'https://vishvaerp.onrender.com');
   window.BACKEND_ORIGIN = String(BACKEND_ORIGIN || '').replace(/\/$/, '');
   const API_URL = `${window.BACKEND_ORIGIN}/api`;
-  const GOOGLE_CLIENT_ID = '429796170500-daln01cn92kqh72vq46uumd8p7cgfg7l.apps.googleusercontent.com';
+  let googleClientId = '429796170500-daln01cn92kqh72vq46uumd8p7cgfg7l.apps.googleusercontent.com';
+  let publicConfigPromise = null;
+
+  function loadPublicGoogleConfig() {
+    if (publicConfigPromise) return publicConfigPromise;
+    publicConfigPromise = (async () => {
+      try {
+        const res = await fetch(`${API_URL}/config/public`, { cache: 'no-store' });
+        if (!res.ok) return;
+        const cfg = await res.json();
+        if (cfg && typeof cfg.googleClientId === 'string' && cfg.googleClientId.trim()) {
+          googleClientId = cfg.googleClientId.trim();
+        }
+      } catch {}
+    })();
+    return publicConfigPromise;
+  }
 
   let currentStep = 1;
   let selectedRole = null;
@@ -1179,13 +1195,14 @@
     .catch(err => showToast(err.message, 'error'));
   }
 
-  function initGoogleSignUp() {
+  async function initGoogleSignUp() {
+    await Promise.race([loadPublicGoogleConfig(), new Promise((r) => setTimeout(r, 2500))]);
     if (typeof google === 'undefined' || !google.accounts?.id) {
       setTimeout(initGoogleSignUp, 500);
       return;
     }
     google.accounts.id.initialize({
-      client_id: GOOGLE_CLIENT_ID,
+      client_id: googleClientId,
       callback: handleGoogleSignupResponse,
       auto_select: false,
       error_callback: (error) => {
@@ -1208,8 +1225,9 @@
 
   // Switches Google button to OAuth redirect when this origin is not in Authorized JavaScript origins
   async function checkGoogleOrigin() {
+    const cacheKey = `google_origin_check_${googleClientId}`;
     try {
-      const cached = JSON.parse(sessionStorage.getItem('google_origin_check') || 'null');
+      const cached = JSON.parse(sessionStorage.getItem(cacheKey) || 'null');
       if (cached && cached.allowed === false) {
         activateGoogleSignupRedirectButton();
         return;
@@ -1224,7 +1242,7 @@
       const data = await res.json();
       if (!res.ok || typeof data.allowed !== 'boolean') return;
 
-      sessionStorage.setItem('google_origin_check', JSON.stringify({ allowed: data.allowed, checkedAt: Date.now() }));
+      sessionStorage.setItem(cacheKey, JSON.stringify({ allowed: data.allowed, checkedAt: Date.now() }));
       if (data.allowed === false) activateGoogleSignupRedirectButton();
     } catch (err) {
       // Diagnostic only - never block the sign-up flow.

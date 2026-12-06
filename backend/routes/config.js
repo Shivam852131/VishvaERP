@@ -1,4 +1,6 @@
 const express = require('express');
+const { resolveGoogleOAuthConfig } = require('../controllers/authController');
+
 const router = express.Router();
 
 /**
@@ -16,12 +18,15 @@ const demoAccountsEnabled = process.env.PUBLIC_DEMO_ACCOUNTS
   : process.env.NODE_ENV !== 'production';
 
 router.get('/public', (req, res) => {
+  const oauth = resolveGoogleOAuthConfig();
   res.json({
     success: true,
     appName: 'Vishva ERP',
     pushEnabled: Boolean(process.env.FIREBASE_PROJECT_ID),
     vapidPublicKey: process.env.VAPID_PUBLIC_KEY || '',
     demoAccounts: demoAccountsEnabled,
+    googleClientId: oauth.clientId,
+    googleOAuthRedirectEnabled: Boolean(oauth.clientId && oauth.clientSecret && oauth.redirectUri),
     platforms: {
       web: true,
       android: true,
