@@ -441,6 +441,8 @@ runTest('Google Sign-In uses same-origin-allow-popups COOP, non-deprecated PWA m
   for (const page of ['pages/login.html', 'pages/register.html']) {
     const html = fs.readFileSync(path.join(frontendRoot, page), 'utf8');
     assert.ok(html.includes('<meta name="mobile-web-app-capable" content="yes">'), `${page} must include mobile-web-app-capable`);
+    assert.ok(html.includes('/auth/google/start'), `${page} must support Google OAuth redirect start`);
+    assert.ok(html.includes('/auth/google/exchange'), `${page} must exchange single-use oauth_code via POST`);
   }
 
   const loginHtml = fs.readFileSync(path.join(frontendRoot, 'pages/login.html'), 'utf8');

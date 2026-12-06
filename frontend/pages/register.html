@@ -546,7 +546,12 @@
 
         <!-- Social Signup -->
         <div class="social-signup">
-          <div id="googleSignUpBtn" style="width:100%"></div>
+          <div id="googleSignUpBtn" style="width:100%">
+            <button type="button" class="social-btn" onclick="socialSignup('google')" style="width:100%">
+              <svg viewBox="0 0 24 24" width="16" height="16"><path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"/><path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/><path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z"/><path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z"/></svg>
+              Google
+            </button>
+          </div>
           <button class="social-btn microsoft" type="button" onclick="socialSignup('microsoft')">
             <svg viewBox="0 0 24 24" width="18" height="18"><path fill="#F25022" d="M1 1h10v10H1z"/><path fill="#00A4EF" d="M1 13h10v10H1z"/><path fill="#7FBA00" d="M13 1h10v10H13z"/><path fill="#FFB900" d="M13 13h10v10H13z"/></svg>
             Microsoft
@@ -555,6 +560,9 @@
             <i class="fab fa-github" style="font-size:18px"></i>
             GitHub
           </button>
+        </div>
+        <div style="text-align:center;margin-top:-12px;margin-bottom:16px">
+          <button type="button" id="googleSignupRedirectLink" onclick="startGoogleOAuthRedirect()" style="background:none;border:none;color:#4F46E5;font-size:12px;font-weight:600;cursor:pointer;text-decoration:underline">Or continue with Google redirect</button>
         </div>
         <div class="divider">or fill in details</div>
 
@@ -1017,7 +1025,11 @@
   }
 
   function goToDashboard() {
-    const role = selectedRole;
+    let storedRole = null;
+    try {
+      storedRole = JSON.parse(localStorage.getItem('erp_user') || localStorage.getItem('user') || 'null')?.role;
+    } catch {}
+    const role = selectedRole || storedRole;
     if (role === 'collegeAdmin') {
       window.location.href = '/pages/college-admin/subscription.html';
     } else {
@@ -1060,9 +1072,87 @@
     document.getElementById('referralField').classList.toggle('show');
   }
 
+  let googleSignUpReady = false;
+  const GOOGLE_SIGNUP_REDIRECT_BTN_HTML = '<button type="button" class="social-btn" onclick="startGoogleOAuthRedirect()" style="width:100%"><svg viewBox="0 0 24 24" width="16" height="16"><path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"/><path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/><path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z"/><path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z"/></svg> Google</button>';
+
+  function saveAuthSession(data) {
+    localStorage.setItem('erp_token', data.token);
+    localStorage.setItem('erp_user', JSON.stringify(data.user));
+    localStorage.setItem('token', data.token);
+    localStorage.setItem('user', JSON.stringify(data.user));
+    if (data.refreshToken) {
+      localStorage.setItem('erp_refresh_token', data.refreshToken);
+      localStorage.setItem('refreshToken', data.refreshToken);
+    }
+  }
+
+  function getGoogleSignupReturnUrl() {
+    if (window.location.protocol === 'file:') {
+      return `${window.BACKEND_ORIGIN || 'https://vishvaerp.onrender.com'}/pages/register.html`;
+    }
+    return `${window.location.origin}${window.location.pathname}`;
+  }
+
+  function startGoogleOAuthRedirect() {
+    const params = new URLSearchParams({
+      redirect: getGoogleSignupReturnUrl(),
+      role: selectedRole || 'student',
+    });
+    window.location.href = `${API_URL}/auth/google/start?${params.toString()}`;
+  }
+
+  async function handleGoogleOAuthCallbackReturn() {
+    const params = new URLSearchParams(window.location.search);
+    const oauthCode = params.get('oauth_code');
+    const oauthError = params.get('oauth_error');
+    if (!oauthCode && !oauthError) return false;
+
+    params.delete('oauth_code');
+    params.delete('oauth_error');
+    const qs = params.toString();
+    window.history.replaceState({}, document.title, `${window.location.pathname}${qs ? `?${qs}` : ''}${window.location.hash || ''}`);
+
+    if (oauthError) {
+      showError(oauthError);
+      return false;
+    }
+
+    showSuccess('Completing Google sign-up...');
+    try {
+      const res = await fetch(`${API_URL}/auth/google/exchange`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Client-Dialect': 'website' },
+        body: JSON.stringify({ code: oauthCode }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.token) throw new Error(data.message || 'Google signup failed.');
+
+      saveAuthSession(data);
+      selectedRole = data.user?.role || selectedRole;
+      showToast('Google signup successful!', 'success');
+      goToStep('Success');
+      return true;
+    } catch (err) {
+      hideMessages();
+      showError(err.message || 'Google signup failed.');
+      return false;
+    }
+  }
+
+  function activateGoogleSignupRedirectButton() {
+    googleSignUpReady = false;
+    const wrap = document.getElementById('googleSignUpBtn');
+    if (wrap) wrap.innerHTML = GOOGLE_SIGNUP_REDIRECT_BTN_HTML;
+  }
+
   function socialSignup(provider) {
     if (provider === 'google') {
-      document.getElementById('googleSignUpBtn')?.querySelector('div[role="button"]')?.click();
+      const renderedBtn = document.getElementById('googleSignUpBtn')?.querySelector('div[role="button"]');
+      if (googleSignUpReady && renderedBtn) {
+        renderedBtn.click();
+        return;
+      }
+      startGoogleOAuthRedirect();
     } else {
       showToast(`${provider.charAt(0).toUpperCase() + provider.slice(1)} signup will be available soon.`, 'info');
     }
@@ -1081,14 +1171,8 @@
       return data;
     })
     .then(data => {
-      localStorage.setItem('erp_token', data.token);
-      localStorage.setItem('erp_user', JSON.stringify(data.user));
-      localStorage.setItem('token', data.token);
-      localStorage.setItem('user', JSON.stringify(data.user));
-      if (data.refreshToken) {
-        localStorage.setItem('erp_refresh_token', data.refreshToken);
-        localStorage.setItem('refreshToken', data.refreshToken);
-      }
+      saveAuthSession(data);
+      selectedRole = data.user?.role || selectedRole;
       showToast('Google signup successful!', 'success');
       goToStep('Success');
     })
@@ -1096,7 +1180,7 @@
   }
 
   function initGoogleSignUp() {
-    if (typeof google === 'undefined' || !google.accounts) {
+    if (typeof google === 'undefined' || !google.accounts?.id) {
       setTimeout(initGoogleSignUp, 500);
       return;
     }
@@ -1104,21 +1188,32 @@
       client_id: GOOGLE_CLIENT_ID,
       callback: handleGoogleSignupResponse,
       auto_select: false,
+      error_callback: (error) => {
+        if (error?.type === 'popup_failed_to_open' || error?.type === 'opt_out_or_no_session') {
+          startGoogleOAuthRedirect();
+        }
+      },
     });
+    const wrap = document.getElementById('googleSignUpBtn');
+    if (!wrap) return;
+    wrap.innerHTML = '';
     google.accounts.id.renderButton(
-      document.getElementById('googleSignUpBtn'),
+      wrap,
       { theme: 'outline', size: 'large', width: '100%', text: 'signup_with', shape: 'rectangular' }
     );
+    googleSignUpReady = true;
     checkGoogleOrigin();
   }
   initGoogleSignUp();
 
-  // Warns when Google refuses this origin (Google Cloud Console > Authorized JavaScript origins)
+  // Switches Google button to OAuth redirect when this origin is not in Authorized JavaScript origins
   async function checkGoogleOrigin() {
-    const blockedMsg = (origin) => `Google sign-up is blocked: ${origin} is not in "Authorized JavaScript origins" for this Google Client ID. Add it in Google Cloud Console > APIs & Services > Credentials, then reload.`;
     try {
       const cached = JSON.parse(sessionStorage.getItem('google_origin_check') || 'null');
-      if (cached && cached.allowed === false) showError(blockedMsg(window.location.origin));
+      if (cached && cached.allowed === false) {
+        activateGoogleSignupRedirectButton();
+        return;
+      }
       if (cached && cached.allowed === true && Date.now() - cached.checkedAt < 60 * 60 * 1000) return;
 
       const res = await fetch(`${API_URL}/auth/google-origin-check`, {
@@ -1130,7 +1225,7 @@
       if (!res.ok || typeof data.allowed !== 'boolean') return;
 
       sessionStorage.setItem('google_origin_check', JSON.stringify({ allowed: data.allowed, checkedAt: Date.now() }));
-      if (data.allowed === false) showError(blockedMsg(window.location.origin));
+      if (data.allowed === false) activateGoogleSignupRedirectButton();
     } catch (err) {
       // Diagnostic only - never block the sign-up flow.
     }
@@ -1169,15 +1264,18 @@
     setTimeout(() => toast.remove(), 4000);
   }
 
-  /* ========== AUTO-REDIRECT ========== */
-  if (localStorage.getItem('erp_token')) {
-    try {
-      const user = JSON.parse(localStorage.getItem('erp_user'));
-      if (user && user.role && roleRedirects[user.role]) {
-        window.location.href = roleRedirects[user.role];
-      }
-    } catch (e) {}
-  }
+  /* ========== OAUTH RETURN & AUTO-REDIRECT ========== */
+  handleGoogleOAuthCallbackReturn().then((handled) => {
+    if (handled) return;
+    if (localStorage.getItem('erp_token')) {
+      try {
+        const user = JSON.parse(localStorage.getItem('erp_user'));
+        if (user && user.role && roleRedirects[user.role]) {
+          window.location.href = roleRedirects[user.role];
+        }
+      } catch (e) {}
+    }
+  });
 </script>
   <script src="../js/site-content.js"></script>
 </body>

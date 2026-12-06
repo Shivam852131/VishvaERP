@@ -5,6 +5,7 @@ const OTP = require('../models/OTP');
 const Subscription = require('../models/Subscription');
 const { generateToken, generateRefreshToken, verifyRefreshToken, generateResetToken, hashResetToken, generateDownloadTicket, normalizeTicketPath, getJwtSecret } = require('../config/jwt');
 const { canonicalRole, toWebsiteRole, isCollegeAdmin, isSuperAdmin } = require('../middleware/rbac');
+const { getConfiguredOrigins, getLocalAllowedOrigins } = require('../config/cors');
 const { serializeUserForDialect } = require('../middleware/dialect');
 const { buildTrialWindow, ensureCollegeTrialSubscription, hasActiveCollegeAccess } = require('../services/subscriptionService');
 const { validationResult } = require('express-validator');
@@ -804,59 +805,153 @@ const googleOriginCheck = asyncHandler(async (req, res) => {
 });
 
 const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
-const consumedOAuthStates = new Map();
+const OAUTH_WEB_CODE_TTL_MS = 2 * 60 * 1000;
+const consumedOAuthTokens = new Map();
 const APP_OAUTH_REDIRECT = (process.env.GOOGLE_APP_REDIRECT_URI || 'vishvaerp://auth').trim();
+const DEFAULT_WEB_OAUTH_ORIGIN = 'https://vishvaerp.onrender.com';
+const DEFAULT_GOOGLE_REDIRECT_URI = `${DEFAULT_WEB_OAUTH_ORIGIN}/api/auth/google/callback`;
+const ALLOWED_WEB_OAUTH_PATHS = new Set(['/pages/login.html', '/pages/register.html']);
 
 function resolveGoogleOAuthConfig() {
   const clientId = (GOOGLE_CLIENT_IDS[0] || '').trim();
   const clientSecret = (process.env.GOOGLE_CLIENT_SECRET || '').trim();
-  const redirectUri = (process.env.GOOGLE_REDIRECT_URI || '').trim().replace(/\/+$/, '');
+  const redirectUri = (process.env.GOOGLE_REDIRECT_URI || DEFAULT_GOOGLE_REDIRECT_URI).trim().replace(/\/+$/, '');
   return { clientId, clientSecret, redirectUri };
 }
 
-function pruneConsumedOAuthStates() {
-  const cutoff = Date.now() - OAUTH_STATE_TTL_MS;
-  for (const [k, ts] of consumedOAuthStates) {
-    if (ts < cutoff) consumedOAuthStates.delete(k);
+function pruneConsumedOAuthTokens() {
+  const now = Date.now();
+  for (const [k, expiresAt] of consumedOAuthTokens) {
+    if (expiresAt < now) consumedOAuthTokens.delete(k);
   }
 }
 
-/** Sign a short-lived HMAC OAuth state token so callbacks survive server restarts. */
-function signGoogleOAuthState() {
-  const nonce = crypto.randomBytes(16).toString('hex');
-  const ts = Date.now().toString(36);
+function signOAuthPayload(purpose, payload, ttlMs) {
+  const jti = crypto.randomBytes(16).toString('hex');
+  const exp = Date.now() + ttlMs;
+  const payloadB64 = Buffer.from(JSON.stringify({ jti, exp, ...payload }), 'utf8').toString('base64url');
   const sig = crypto
     .createHmac('sha256', getJwtSecret())
-    .update(`google-oauth-state:${nonce}:${ts}`)
+    .update(`${purpose}:${payloadB64}`)
     .digest('hex');
-  return `${nonce}.${ts}.${sig}`;
+  return `${payloadB64}.${sig}`;
 }
 
-function consumeGoogleOAuthState(state) {
-  if (!state || typeof state !== 'string') return false;
-  pruneConsumedOAuthStates();
-  if (consumedOAuthStates.has(state)) return false;
+function verifyAndConsumeOAuthPayload(purpose, token) {
+  if (!token || typeof token !== 'string') return null;
+  pruneConsumedOAuthTokens();
 
-  const parts = state.split('.');
-  if (parts.length !== 3) return false;
-  const [nonce, tsRaw, sig] = parts;
-  const ts = parseInt(tsRaw, 36);
-  if (!nonce || !Number.isFinite(ts) || (Date.now() - ts) > OAUTH_STATE_TTL_MS || ts > Date.now() + 60000) {
-    return false;
-  }
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [payloadB64, sig] = parts;
+  if (!payloadB64 || !sig) return null;
 
   const expectedSig = crypto
     .createHmac('sha256', getJwtSecret())
-    .update(`google-oauth-state:${nonce}:${tsRaw}`)
+    .update(`${purpose}:${payloadB64}`)
     .digest('hex');
   const sigBuf = Buffer.from(sig, 'utf8');
   const expectedBuf = Buffer.from(expectedSig, 'utf8');
   if (sigBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(sigBuf, expectedBuf)) {
-    return false;
+    return null;
   }
 
-  consumedOAuthStates.set(state, Date.now());
-  return true;
+  let parsed;
+  try {
+    parsed = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'));
+  } catch {
+    return null;
+  }
+
+  if (!parsed || typeof parsed.jti !== 'string' || !Number.isFinite(parsed.exp) || parsed.exp < Date.now()) {
+    return null;
+  }
+
+  const tokenKey = `${purpose}:${parsed.jti}`;
+  if (consumedOAuthTokens.has(tokenKey)) return null;
+  consumedOAuthTokens.set(tokenKey, parsed.exp);
+  return parsed;
+}
+
+/** Sign a short-lived HMAC OAuth state token so callbacks survive server restarts. */
+function signGoogleOAuthState(meta = {}) {
+  const payload = {};
+  if (meta && typeof meta.redirectTarget === 'string' && meta.redirectTarget) {
+    payload.r = meta.redirectTarget;
+  }
+  if (meta && typeof meta.role === 'string' && meta.role) {
+    payload.rl = meta.role;
+  }
+  return signOAuthPayload('oauth-state', payload, OAUTH_STATE_TTL_MS);
+}
+
+function verifyAndConsumeGoogleOAuthState(state) {
+  const decoded = verifyAndConsumeOAuthPayload('oauth-state', state);
+  if (!decoded) return { valid: false, redirectTarget: APP_OAUTH_REDIRECT };
+  return {
+    valid: true,
+    redirectTarget: typeof decoded.r === 'string' && decoded.r ? decoded.r : APP_OAUTH_REDIRECT,
+    role: typeof decoded.rl === 'string' && decoded.rl ? decoded.rl : undefined,
+  };
+}
+
+function consumeGoogleOAuthState(state) {
+  return verifyAndConsumeGoogleOAuthState(state).valid;
+}
+
+function signGoogleWebExchangeCode(user) {
+  return signOAuthPayload(
+    'web-oauth-code',
+    { uid: String(user._id), tv: Number(user.tokenVersion || 0) },
+    OAUTH_WEB_CODE_TTL_MS
+  );
+}
+
+function getAllowedWebOAuthOrigins() {
+  return new Set([
+    DEFAULT_WEB_OAUTH_ORIGIN,
+    'https://vishvaerp.vercel.app',
+    ...getConfiguredOrigins(),
+    ...(process.env.NODE_ENV !== 'production' ? getLocalAllowedOrigins() : []),
+  ]);
+}
+
+function isWebOAuthTarget(target) {
+  return /^https?:\/\//i.test(String(target || ''));
+}
+
+function resolveSafeOAuthReturnTarget(rawRedirect, req) {
+  const raw = typeof rawRedirect === 'string' ? rawRedirect.trim() : '';
+  if (!raw || raw === APP_OAUTH_REDIRECT) {
+    return { target: APP_OAUTH_REDIRECT, isWeb: false };
+  }
+
+  const allowedOrigins = getAllowedWebOAuthOrigins();
+  if (raw.startsWith('/pages/')) {
+    try {
+      const reqHost = req?.get?.('host');
+      const localOrigin = (process.env.NODE_ENV !== 'production' && reqHost && /^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(reqHost))
+        ? `${req.protocol || 'http'}://${reqHost}`
+        : DEFAULT_WEB_OAUTH_ORIGIN;
+      const parsed = new URL(raw, localOrigin);
+      if (ALLOWED_WEB_OAUTH_PATHS.has(parsed.pathname)) {
+        return { target: `${parsed.origin}${parsed.pathname}`, isWeb: true };
+      }
+    } catch {}
+    return null;
+  }
+
+  try {
+    const parsed = new URL(raw);
+    const allowedProtocol = parsed.protocol === 'https:' || (process.env.NODE_ENV !== 'production' && parsed.protocol === 'http:');
+    if (!allowedProtocol) return null;
+    if (!allowedOrigins.has(parsed.origin) || !ALLOWED_WEB_OAUTH_PATHS.has(parsed.pathname)) {
+      return null;
+    }
+    return { target: `${parsed.origin}${parsed.pathname}`, isWeb: true };
+  } catch {
+    return null;
+  }
 }
 
 /** Find, link, or provision an ERP user from a verified Google ID payload. */
@@ -935,12 +1030,51 @@ async function resolveOrProvisionGoogleUser({ googleId, email, name, picture, ro
   return { user };
 }
 
+async function buildGoogleAuthSessionPayload(req, user, message = 'Google login successful') {
+  const token = generateToken({ id: user._id, sub: user._id, role: user.role, collegeId: user.collegeId, tokenVersion: user.tokenVersion || 0 });
+  const refreshToken = generateRefreshToken({ id: user._id, sub: user._id, role: user.role, collegeId: user.collegeId, tokenVersion: user.tokenVersion || 0 });
+
+  let subscriptionActive = null;
+  if (isCollegeAdmin(user) && user.collegeId) {
+    subscriptionActive = await hasActiveCollegeAccess(user.collegeId);
+  }
+
+  let children = user.children || [];
+  if (user.role === 'parent' && (!children || !children.length)) {
+    const linked = await User.find({ collegeId: user.collegeId, role: 'student', parentId: user._id })
+      .select('name email phone rollNo semester department collegeId dateOfBirth gender bloodGroup admissionDate enrollmentNo section address createdAt')
+      .populate('collegeId', 'name code');
+    if (linked.length > 0) children = linked;
+  }
+
+  const dialect = req.clientDialect || 'website';
+  const baseUser = serializeUserForDialect(user, dialect);
+  return {
+    success: true,
+    message,
+    token,
+    refreshToken,
+    user: {
+      ...baseUser,
+      ...(user.role === 'parent' ? { children } : {}),
+    },
+    subscriptionActive,
+  };
+}
+
 const googleStart = asyncHandler(async (req, res) => {
   const { clientId, clientSecret, redirectUri } = resolveGoogleOAuthConfig();
   if (!clientId || !clientSecret || !redirectUri) {
     return res.status(503).json({ success: false, message: 'Google Sign-In OAuth redirect is not configured on this server.' });
   }
-  const state = signGoogleOAuthState();
+  const resolvedRedirect = resolveSafeOAuthReturnTarget(req.query?.redirect, req);
+  if (!resolvedRedirect) {
+    return res.status(400).json({ success: false, message: 'Invalid OAuth redirect URL.' });
+  }
+  const requestedRole = typeof req.query?.role === 'string' && req.query.role.trim()
+    ? req.query.role.trim().slice(0, 32)
+    : undefined;
+  const state = signGoogleOAuthState({ redirectTarget: resolvedRedirect.target, role: requestedRole });
   const oauthClient = new OAuth2Client(clientId, clientSecret, redirectUri);
   const authUrl = oauthClient.generateAuthUrl({
     access_type: 'online',
@@ -952,11 +1086,18 @@ const googleStart = asyncHandler(async (req, res) => {
 });
 
 const googleCallback = asyncHandler(async (req, res) => {
-  const fail = (msg) => res.redirect(`${APP_OAUTH_REDIRECT}?error=${encodeURIComponent(msg)}`);
   const { code, state, error } = req.query || {};
+  const stateResult = verifyAndConsumeGoogleOAuthState(state);
+  const target = stateResult.valid ? stateResult.redirectTarget : APP_OAUTH_REDIRECT;
+  const isWeb = isWebOAuthTarget(target);
+  const fail = (msg) => {
+    const param = isWeb ? 'oauth_error' : 'error';
+    return res.redirect(`${target}?${param}=${encodeURIComponent(msg)}`);
+  };
+
   if (error) return fail(String(error));
-  if (!code) return res.status(400).json({ success: false, message: 'Missing authorization code.' });
-  if (!consumeGoogleOAuthState(state)) return fail('Sign-in session expired. Please try again.');
+  if (!stateResult.valid) return fail('Sign-in session expired. Please try again.');
+  if (!code) return fail('Missing authorization code.');
 
   const { clientId, clientSecret, redirectUri } = resolveGoogleOAuthConfig();
   if (!clientId || !clientSecret || !redirectUri) {
@@ -975,15 +1116,42 @@ const googleCallback = asyncHandler(async (req, res) => {
       email: payload.email,
       name: payload.name,
       picture: payload.picture,
+      role: stateResult.role,
     });
     if (provisionErr) return fail(provisionErr.message);
 
-    logAudit(req, 'google-login', 'user', { resourceId: user._id, description: `Google login: ${user.email}`, metadata: { role: user.role, flow: 'oauth-callback' } });
+    logAudit(req, 'google-login', 'user', { resourceId: user._id, description: `Google login: ${user.email}`, metadata: { role: user.role, flow: isWeb ? 'web-oauth-callback' : 'oauth-callback' } });
+    if (isWeb) {
+      const oauthCode = signGoogleWebExchangeCode(user);
+      return res.redirect(`${target}?oauth_code=${encodeURIComponent(oauthCode)}`);
+    }
     const jwtTok = generateToken({ id: user._id, sub: user._id, role: user.role, collegeId: user.collegeId, tokenVersion: user.tokenVersion || 0 });
-    return res.redirect(`${APP_OAUTH_REDIRECT}?token=${encodeURIComponent(jwtTok)}&ok=1`);
+    return res.redirect(`${target}?token=${encodeURIComponent(jwtTok)}&ok=1`);
   } catch (err) {
     return fail(err.message || 'Google sign-in failed.');
   }
+});
+
+const googleExchange = asyncHandler(async (req, res) => {
+  const code = req.body?.code;
+  if (!code || typeof code !== 'string') {
+    return res.status(400).json({ success: false, message: 'Google authorization exchange code is required' });
+  }
+
+  const payload = verifyAndConsumeOAuthPayload('web-oauth-code', code.trim());
+  if (!payload || !payload.uid) {
+    return res.status(401).json({ success: false, message: 'Google sign-in session expired. Please try again.' });
+  }
+
+  const user = await User.findById(payload.uid);
+  if (!user || !user.isActive || (user.status && user.status !== 'active')) {
+    return res.status(401).json({ success: false, message: 'Account not found or has been deactivated' });
+  }
+  if (Number(user.tokenVersion || 0) !== Number(payload.tv || 0)) {
+    return res.status(401).json({ success: false, message: 'Session invalidated. Please sign in again.' });
+  }
+
+  res.json(await buildGoogleAuthSessionPayload(req, user, 'Google login successful'));
 });
 
 const googleLogin = asyncHandler(async (req, res) => {
@@ -1030,36 +1198,7 @@ const googleLogin = asyncHandler(async (req, res) => {
   }
 
   logAudit(req, 'google-login', 'user', { resourceId: user._id, description: `Google login: ${user.email}`, metadata: { role: user.role } });
-
-  const token = generateToken({ id: user._id, sub: user._id, role: user.role, collegeId: user.collegeId, tokenVersion: user.tokenVersion || 0 });
-  const refreshToken = generateRefreshToken({ id: user._id, sub: user._id, role: user.role, collegeId: user.collegeId, tokenVersion: user.tokenVersion || 0 });
-
-  let subscriptionActive = null;
-  if (isCollegeAdmin(user) && user.collegeId) {
-    subscriptionActive = await hasActiveCollegeAccess(user.collegeId);
-  }
-
-  let children = user.children || [];
-  if (user.role === 'parent' && (!children || !children.length)) {
-    const linked = await User.find({ collegeId: user.collegeId, role: 'student', parentId: user._id })
-      .select('name email phone rollNo semester department collegeId dateOfBirth gender bloodGroup admissionDate enrollmentNo section address createdAt')
-      .populate('collegeId', 'name code');
-    if (linked.length > 0) children = linked;
-  }
-
-  const dialect = req.clientDialect || 'website';
-  const baseUser = serializeUserForDialect(user, dialect);
-  res.json({
-    success: true,
-    message: 'Google login successful',
-    token,
-    refreshToken,
-    user: {
-      ...baseUser,
-      ...(user.role === 'parent' ? { children } : {}),
-    },
-    subscriptionActive,
-  });
+  res.json(await buildGoogleAuthSessionPayload(req, user, 'Google login successful'));
 });
 
 // @desc    Send OTP to phone via WhatsApp
@@ -1241,10 +1380,14 @@ module.exports = {
   googleLogin,
   googleStart,
   googleCallback,
+  googleExchange,
   googleOriginCheck,
   signGoogleOAuthState,
+  verifyAndConsumeGoogleOAuthState,
   consumeGoogleOAuthState,
   resolveGoogleOAuthConfig,
+  resolveSafeOAuthReturnTarget,
+  signGoogleWebExchangeCode,
   sendPhoneOTP,
   verifyPhoneOTP,
   downloadTicket,
