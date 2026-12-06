@@ -380,6 +380,27 @@ async function runSuite() {
     );
   });
 
+  await asyncTest('Google OAuth start/callback trims redirect URI and verifies HMAC state', async () => {
+    const { signGoogleOAuthState, consumeGoogleOAuthState, resolveGoogleOAuthConfig } = require('../backend/controllers/authController');
+    const prevSecret = process.env.GOOGLE_CLIENT_SECRET;
+    const prevRedirect = process.env.GOOGLE_REDIRECT_URI;
+    try {
+      process.env.GOOGLE_CLIENT_SECRET = ' synthetic-test-secret ';
+      process.env.GOOGLE_REDIRECT_URI = ' https://vishvaerp.onrender.com/api/auth/google/callback/ ';
+      const cfg = resolveGoogleOAuthConfig();
+      assert.strictEqual(cfg.clientSecret, 'synthetic-test-secret');
+      assert.strictEqual(cfg.redirectUri, 'https://vishvaerp.onrender.com/api/auth/google/callback');
+
+      const state = signGoogleOAuthState();
+      assert.strictEqual(consumeGoogleOAuthState(state), true, 'fresh HMAC state must validate once');
+      assert.strictEqual(consumeGoogleOAuthState(state), false, 'replayed HMAC state must be rejected');
+      assert.strictEqual(consumeGoogleOAuthState('tampered.0.deadbeef'), false, 'tampered HMAC state must be rejected');
+    } finally {
+      if (prevSecret !== undefined) process.env.GOOGLE_CLIENT_SECRET = prevSecret; else delete process.env.GOOGLE_CLIENT_SECRET;
+      if (prevRedirect !== undefined) process.env.GOOGLE_REDIRECT_URI = prevRedirect; else delete process.env.GOOGLE_REDIRECT_URI;
+    }
+  });
+
   console.log('\n===============================================================');
   console.log(` SUMMARY: ${passed} of ${total} Wave 0 tests passed (${Math.round((passed / total) * 100)}%)`);
   console.log('===============================================================\n');

@@ -3,7 +3,7 @@ const User = require('../models/User');
 const College = require('../models/College');
 const OTP = require('../models/OTP');
 const Subscription = require('../models/Subscription');
-const { generateToken, generateRefreshToken, verifyRefreshToken, generateResetToken, hashResetToken, generateDownloadTicket, normalizeTicketPath } = require('../config/jwt');
+const { generateToken, generateRefreshToken, verifyRefreshToken, generateResetToken, hashResetToken, generateDownloadTicket, normalizeTicketPath, getJwtSecret } = require('../config/jwt');
 const { canonicalRole, toWebsiteRole, isCollegeAdmin, isSuperAdmin } = require('../middleware/rbac');
 const { serializeUserForDialect } = require('../middleware/dialect');
 const { buildTrialWindow, ensureCollegeTrialSubscription, hasActiveCollegeAccess } = require('../services/subscriptionService');
@@ -803,26 +803,144 @@ const googleOriginCheck = asyncHandler(async (req, res) => {
   res.json({ success: true, allowed });
 });
 
-const pendingOAuthStates = new Map();
-const APP_OAUTH_REDIRECT = process.env.GOOGLE_APP_REDIRECT_URI || 'vishvaerp://auth';
+const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
+const consumedOAuthStates = new Map();
+const APP_OAUTH_REDIRECT = (process.env.GOOGLE_APP_REDIRECT_URI || 'vishvaerp://auth').trim();
 
-function pruneOAuthStates() {
-  const cutoff = Date.now() - 10 * 60 * 1000;
-  for (const [k, ts] of pendingOAuthStates) {
-    if (ts < cutoff) pendingOAuthStates.delete(k);
+function resolveGoogleOAuthConfig() {
+  const clientId = (GOOGLE_CLIENT_IDS[0] || '').trim();
+  const clientSecret = (process.env.GOOGLE_CLIENT_SECRET || '').trim();
+  const redirectUri = (process.env.GOOGLE_REDIRECT_URI || '').trim().replace(/\/+$/, '');
+  return { clientId, clientSecret, redirectUri };
+}
+
+function pruneConsumedOAuthStates() {
+  const cutoff = Date.now() - OAUTH_STATE_TTL_MS;
+  for (const [k, ts] of consumedOAuthStates) {
+    if (ts < cutoff) consumedOAuthStates.delete(k);
   }
 }
 
+/** Sign a short-lived HMAC OAuth state token so callbacks survive server restarts. */
+function signGoogleOAuthState() {
+  const nonce = crypto.randomBytes(16).toString('hex');
+  const ts = Date.now().toString(36);
+  const sig = crypto
+    .createHmac('sha256', getJwtSecret())
+    .update(`google-oauth-state:${nonce}:${ts}`)
+    .digest('hex');
+  return `${nonce}.${ts}.${sig}`;
+}
+
+function consumeGoogleOAuthState(state) {
+  if (!state || typeof state !== 'string') return false;
+  pruneConsumedOAuthStates();
+  if (consumedOAuthStates.has(state)) return false;
+
+  const parts = state.split('.');
+  if (parts.length !== 3) return false;
+  const [nonce, tsRaw, sig] = parts;
+  const ts = parseInt(tsRaw, 36);
+  if (!nonce || !Number.isFinite(ts) || (Date.now() - ts) > OAUTH_STATE_TTL_MS || ts > Date.now() + 60000) {
+    return false;
+  }
+
+  const expectedSig = crypto
+    .createHmac('sha256', getJwtSecret())
+    .update(`google-oauth-state:${nonce}:${tsRaw}`)
+    .digest('hex');
+  const sigBuf = Buffer.from(sig, 'utf8');
+  const expectedBuf = Buffer.from(expectedSig, 'utf8');
+  if (sigBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(sigBuf, expectedBuf)) {
+    return false;
+  }
+
+  consumedOAuthStates.set(state, Date.now());
+  return true;
+}
+
+/** Find, link, or provision an ERP user from a verified Google ID payload. */
+async function resolveOrProvisionGoogleUser({ googleId, email, name, picture, role }) {
+  let user = await User.findOne({ email: email.toLowerCase() });
+
+  if (!user) {
+    const requestedCanonical = canonicalRole(role);
+    if (role && !GOOGLE_PROVISION_ROLES.has(role) && !GOOGLE_PROVISION_ROLES.has(requestedCanonical)) {
+      return {
+        error: {
+          statusCode: 403,
+          message: `${role} accounts cannot be created with Google sign-in. Pick another role or sign in with your password.`,
+        },
+      };
+    }
+    const userRole = GOOGLE_PROVISION_ROLES.has(role)
+      ? role
+      : (GOOGLE_PROVISION_ROLES.has(requestedCanonical) ? toWebsiteRole(requestedCanonical) : 'student');
+
+    let assignedCollegeId = null;
+    if (isCollegeAdmin({ role: userRole })) {
+      const { endDate } = buildTrialWindow();
+      const newCollege = await College.create({
+        name: `${name || email.split('@')[0]}'s College`,
+        code: `COL-${Math.floor(1000 + Math.random() * 9000)}`,
+        address: 'To be updated',
+        email: email.toLowerCase(),
+        plan: 'basic',
+        planExpiry: endDate,
+        isActive: true,
+      });
+      assignedCollegeId = newCollege._id;
+    }
+
+    user = await User.create({
+      name: name || email.split('@')[0],
+      email: email.toLowerCase(),
+      password: crypto.randomBytes(32).toString('hex'),
+      role: userRole,
+      collegeId: assignedCollegeId,
+      avatar: picture || null,
+      isEmailVerified: true,
+      googleId,
+    });
+
+    if (isCollegeAdmin({ role: userRole }) && assignedCollegeId) {
+      await College.findByIdAndUpdate(assignedCollegeId, { adminId: user._id }, { runValidators: false });
+      await ensureCollegeTrialSubscription(assignedCollegeId, 'basic');
+    }
+  } else {
+    let dirty = false;
+    if (!user.googleId) {
+      user.googleId = googleId;
+      dirty = true;
+    }
+    if (picture && !user.avatar) {
+      user.avatar = picture;
+      dirty = true;
+    }
+    if (!user.isEmailVerified) {
+      user.isEmailVerified = true;
+      dirty = true;
+    }
+    if (dirty) {
+      await user.save({ validateBeforeSave: false });
+    }
+  }
+
+  if (!user.isActive || (user.status && user.status !== 'active')) {
+    return { error: { statusCode: 401, message: 'Account has been deactivated' } };
+  }
+
+  user.lastLogin = new Date();
+  await user.save({ validateBeforeSave: false });
+  return { user };
+}
+
 const googleStart = asyncHandler(async (req, res) => {
-  const clientId = GOOGLE_CLIENT_IDS[0];
-  const clientSecret = process.env.GOOGLE_CLIENT_SECRET;
-  const redirectUri = process.env.GOOGLE_REDIRECT_URI;
+  const { clientId, clientSecret, redirectUri } = resolveGoogleOAuthConfig();
   if (!clientId || !clientSecret || !redirectUri) {
     return res.status(503).json({ success: false, message: 'Google Sign-In OAuth redirect is not configured on this server.' });
   }
-  pruneOAuthStates();
-  const state = crypto.randomBytes(24).toString('hex');
-  pendingOAuthStates.set(state, Date.now());
+  const state = signGoogleOAuthState();
   const oauthClient = new OAuth2Client(clientId, clientSecret, redirectUri);
   const authUrl = oauthClient.generateAuthUrl({
     access_type: 'online',
@@ -838,12 +956,12 @@ const googleCallback = asyncHandler(async (req, res) => {
   const { code, state, error } = req.query || {};
   if (error) return fail(String(error));
   if (!code) return res.status(400).json({ success: false, message: 'Missing authorization code.' });
-  if (!state || !pendingOAuthStates.has(state)) return fail('Sign-in session expired. Please try again.');
-  pendingOAuthStates.delete(state);
+  if (!consumeGoogleOAuthState(state)) return fail('Sign-in session expired. Please try again.');
 
-  const clientId = GOOGLE_CLIENT_IDS[0];
-  const clientSecret = process.env.GOOGLE_CLIENT_SECRET;
-  const redirectUri = process.env.GOOGLE_REDIRECT_URI;
+  const { clientId, clientSecret, redirectUri } = resolveGoogleOAuthConfig();
+  if (!clientId || !clientSecret || !redirectUri) {
+    return fail('Google Sign-In OAuth redirect is not configured on this server.');
+  }
   const oauthClient = new OAuth2Client(clientId, clientSecret, redirectUri);
   try {
     const { tokens } = await oauthClient.getToken(String(code));
@@ -852,19 +970,15 @@ const googleCallback = asyncHandler(async (req, res) => {
     const payload = ticket.getPayload();
     if (!payload?.email || payload.email_verified !== true) return fail('Google account email is not verified.');
 
-    let user = await User.findOne({ email: payload.email.toLowerCase() });
-    if (!user) {
-      user = await User.create({
-        name: payload.name || payload.email.split('@')[0],
-        email: payload.email.toLowerCase(),
-        password: crypto.randomBytes(32).toString('hex'),
-        role: 'student',
-        isEmailVerified: true,
-        googleId: payload.sub,
-        avatar: payload.picture || null,
-      });
-    }
-    if (!user.isActive || (user.status && user.status !== 'active')) return fail('Account has been deactivated.');
+    const { user, error: provisionErr } = await resolveOrProvisionGoogleUser({
+      googleId: payload.sub,
+      email: payload.email,
+      name: payload.name,
+      picture: payload.picture,
+    });
+    if (provisionErr) return fail(provisionErr.message);
+
+    logAudit(req, 'google-login', 'user', { resourceId: user._id, description: `Google login: ${user.email}`, metadata: { role: user.role, flow: 'oauth-callback' } });
     const jwtTok = generateToken({ id: user._id, sub: user._id, role: user.role, collegeId: user.collegeId, tokenVersion: user.tokenVersion || 0 });
     return res.redirect(`${APP_OAUTH_REDIRECT}?token=${encodeURIComponent(jwtTok)}&ok=1`);
   } catch (err) {
@@ -910,63 +1024,10 @@ const googleLogin = asyncHandler(async (req, res) => {
     return res.status(403).json({ success: false, message: 'Your Google account email address is not verified' });
   }
 
-  let user = await User.findOne({ email: email.toLowerCase() });
-
-  if (!user) {
-    const requestedCanonical = canonicalRole(role);
-    if (role && !GOOGLE_PROVISION_ROLES.has(role) && !GOOGLE_PROVISION_ROLES.has(requestedCanonical)) {
-      return res.status(403).json({
-        success: false,
-        message: `${role} accounts cannot be created with Google sign-in. Pick another role or sign in with your password.`,
-      });
-    }
-    const userRole = GOOGLE_PROVISION_ROLES.has(role)
-      ? role
-      : (GOOGLE_PROVISION_ROLES.has(requestedCanonical) ? toWebsiteRole(requestedCanonical) : 'student');
-
-    // College admins get their own college + trial subscription (same as normal registration)
-    let assignedCollegeId = null;
-    if (isCollegeAdmin({ role: userRole })) {
-      const { endDate } = buildTrialWindow();
-      const newCollege = await College.create({
-        name: `${name || email.split('@')[0]}'s College`,
-        code: `COL-${Math.floor(1000 + Math.random() * 9000)}`,
-        address: 'To be updated',
-        email: email.toLowerCase(),
-        plan: 'basic',
-        planExpiry: endDate,
-        isActive: true,
-      });
-      assignedCollegeId = newCollege._id;
-    }
-
-    user = await User.create({
-      name: name || email.split('@')[0],
-      email: email.toLowerCase(),
-      password: crypto.randomBytes(32).toString('hex'),
-      role: userRole,
-      collegeId: assignedCollegeId,
-      avatar: picture || null,
-      isEmailVerified: true,
-      googleId,
-    });
-
-    if (isCollegeAdmin({ role: userRole }) && assignedCollegeId) {
-      await College.findByIdAndUpdate(assignedCollegeId, { adminId: user._id }, { runValidators: false });
-      await ensureCollegeTrialSubscription(assignedCollegeId, 'basic');
-    }
-  } else if (!user.googleId) {
-    user.googleId = googleId;
-    if (picture && !user.avatar) user.avatar = picture;
-    await user.save({ validateBeforeSave: false });
+  const { user, error: provisionErr } = await resolveOrProvisionGoogleUser({ googleId, email, name, picture, role });
+  if (provisionErr) {
+    return res.status(provisionErr.statusCode).json({ success: false, message: provisionErr.message });
   }
-
-  if (!user.isActive || (user.status && user.status !== 'active')) {
-    return res.status(401).json({ success: false, message: 'Account has been deactivated' });
-  }
-
-  user.lastLogin = new Date();
-  await user.save({ validateBeforeSave: false });
 
   logAudit(req, 'google-login', 'user', { resourceId: user._id, description: `Google login: ${user.email}`, metadata: { role: user.role } });
 
@@ -1181,6 +1242,9 @@ module.exports = {
   googleStart,
   googleCallback,
   googleOriginCheck,
+  signGoogleOAuthState,
+  consumeGoogleOAuthState,
+  resolveGoogleOAuthConfig,
   sendPhoneOTP,
   verifyPhoneOTP,
   downloadTicket,
