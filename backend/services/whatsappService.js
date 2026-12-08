@@ -11,18 +11,46 @@ function initTwilio() {
   return client;
 }
 
+function normalizeWhatsAppPhone(rawPhone) {
+  const withoutPrefix = String(rawPhone || '').trim().replace(/^whatsapp:/i, '');
+  const stripped = withoutPrefix.replace(/[\s()-]/g, '');
+  if (!stripped) return '';
+
+  const normalizedPrefix = stripped.startsWith('00') ? `+${stripped.slice(2)}` : stripped;
+  if (normalizedPrefix.startsWith('+')) {
+    const digits = normalizedPrefix.slice(1).replace(/\D/g, '');
+    return digits ? `+${digits}` : '';
+  }
+
+  const digits = normalizedPrefix.replace(/\D/g, '');
+  if (!digits) return '';
+  if (/^0\d{10}$/.test(digits)) return `+91${digits.slice(1)}`;
+  if (/^\d{10}$/.test(digits)) return `+91${digits}`;
+  return `+${digits}`;
+}
+
+function formatWhatsAppSender(rawFrom) {
+  const cleaned = String(rawFrom || '').trim();
+  if (!cleaned) return '';
+  return cleaned.startsWith('whatsapp:') ? cleaned : `whatsapp:${cleaned}`;
+}
+
 function isWhatsAppConfigured() {
   return Boolean(initTwilio());
 }
 
 async function sendWhatsApp(to, body, mediaUrl) {
   const twilioClient = initTwilio();
-  const from = process.env.TWILIO_WHATSAPP_FROM;
+  const from = formatWhatsAppSender(process.env.TWILIO_WHATSAPP_FROM);
   if (!twilioClient || !from) {
     return { success: false, skipped: true, message: 'WhatsApp not configured. Set TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, and TWILIO_WHATSAPP_FROM.' };
   }
 
-  const toNumber = to.startsWith('whatsapp:') ? to : `whatsapp:${to}`;
+  const normalizedTo = normalizeWhatsAppPhone(to);
+  if (!normalizedTo || !/^\+\d{8,15}$/.test(normalizedTo)) {
+    return { success: false, error: 'Invalid recipient phone number.', message: 'Invalid recipient phone number.' };
+  }
+  const toNumber = `whatsapp:${normalizedTo}`;
 
   try {
     const msgOpts = { from, to: toNumber, body };
@@ -43,4 +71,27 @@ async function sendBulkWhatsApp(recipients, body, mediaUrl) {
   return { success: true, sent, failed, total: results.length };
 }
 
-module.exports = { isWhatsAppConfigured, sendWhatsApp, sendBulkWhatsApp };
+function serializeWhatsAppEntry(doc) {
+  const obj = doc?.toObject ? doc.toObject() : doc;
+  const created = obj?.createdAt ? new Date(obj.createdAt) : new Date();
+  return {
+    id: String(obj?._id || obj?.id || Date.now()),
+    text: obj?.body || obj?.title || '',
+    title: obj?.title || 'WhatsApp',
+    time: created.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+    createdAt: created.toISOString(),
+    type: obj?.metadata?.direction || (obj?.type === 'info' ? 'system' : 'received'),
+    deliveryStatus: obj?.delivery?.whatsapp?.status || 'pending',
+    phone: obj?.metadata?.to || '',
+    sid: obj?.metadata?.sid || null,
+  };
+}
+
+module.exports = {
+  isWhatsAppConfigured,
+  normalizeWhatsAppPhone,
+  formatWhatsAppSender,
+  serializeWhatsAppEntry,
+  sendWhatsApp,
+  sendBulkWhatsApp,
+};

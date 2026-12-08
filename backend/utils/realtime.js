@@ -11,7 +11,7 @@ function getIO() {
 function emitToRoom(io, room, event, payload) {
   const targetIo = io || ioInstance;
   if (!targetIo || !room) return;
-  targetIo.to(room).emit(event, payload);
+  targetIo.to(String(room)).emit(event, payload);
 }
 
 function emitNotification(userId, notification) {
@@ -64,6 +64,7 @@ function emitDirectMessage(req, userIds = [], payload = {}) {
 module.exports = {
   setIO,
   getIO,
+  emitToRoom,
   emitNotification,
   emitDataChange,
   emitDirectMessage,
