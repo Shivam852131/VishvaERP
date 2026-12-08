@@ -2,9 +2,10 @@ const crypto = require('crypto');
 const express = require('express');
 const asyncHandler = require('../middleware/asyncHandler');
 const { protect } = require('../middleware/auth');
-const { authorize, requireCollegeAccess, collegeFilter, canonicalRole } = require('../middleware/rbac');
+const { authorize, requireCollegeAccess, collegeFilter, canonicalRole, isAdminUser } = require('../middleware/rbac');
 const User = require('../models/User');
 const College = require('../models/College');
+const ParentNotificationPreference = require('../models/ParentNotificationPreference');
 const { Message, Notification } = require('../models/Communication');
 const { getPreferences, updatePreferences } = require('../services/parentNotificationService');
 const { emitToRoom, emitNotification } = require('../utils/realtime');
@@ -216,24 +217,19 @@ localShareRouter.post('/sessions/:id/end', authorize(...STAFF_ROLES), asyncHandl
 }));
 
 // ── 4. Twilio & Real-Time WhatsApp Router (/api/twilio/whatsapp) ──────────
-const { isWhatsAppConfigured, sendWhatsApp, sendBulkWhatsApp } = require('../services/whatsappService');
+const {
+  isWhatsAppConfigured,
+  normalizeWhatsAppPhone,
+  formatWhatsAppSender,
+  serializeWhatsAppEntry,
+  sendWhatsApp,
+  sendBulkWhatsApp,
+} = require('../services/whatsappService');
 const whatsappRouter = express.Router();
 whatsappRouter.use(protect, requireCollegeAccess);
 
-function serializeWhatsAppEntry(doc) {
-  const obj = doc?.toObject ? doc.toObject() : doc;
-  const created = obj?.createdAt ? new Date(obj.createdAt) : new Date();
-  return {
-    id: String(obj?._id || obj?.id || Date.now()),
-    text: obj?.body || obj?.title || '',
-    title: obj?.title || 'WhatsApp',
-    time: created.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-    createdAt: created.toISOString(),
-    type: obj?.metadata?.direction || (obj?.type === 'info' ? 'system' : 'received'),
-    deliveryStatus: obj?.delivery?.whatsapp?.status || 'pending',
-    phone: obj?.metadata?.to || '',
-    sid: obj?.metadata?.sid || null,
-  };
+function isWhatsAppProviderReady() {
+  return isWhatsAppConfigured() && Boolean(formatWhatsAppSender(process.env.TWILIO_WHATSAPP_FROM));
 }
 
 function buildCampusQuickReply(msgText, collegeName, supportPhone) {
@@ -265,7 +261,7 @@ whatsappRouter.get('/status', asyncHandler(async (req, res) => {
     cid ? College.findById(cid).select('name phone email').lean() : Promise.resolve(null),
   ]);
   const phone = prefs?.whatsappPhone || req.user.phone || '';
-  const configured = isWhatsAppConfigured() && Boolean(process.env.TWILIO_WHATSAPP_FROM);
+  const configured = isWhatsAppProviderReady();
   return res.json({
     ok: true,
     linked: Boolean(prefs?.channels?.whatsapp && phone),
@@ -282,14 +278,22 @@ whatsappRouter.get('/status', asyncHandler(async (req, res) => {
 whatsappRouter.put('/link', asyncHandler(async (req, res) => {
   const { whatsappPhone, linked, preferences } = req.body || {};
   const current = await getPreferences(req.user._id);
-  const cleanedPhone = whatsappPhone !== undefined ? String(whatsappPhone || '').trim() : undefined;
-  const effectivePhone = cleanedPhone !== undefined ? cleanedPhone : (current?.whatsappPhone || req.user.phone || '');
+  const rawPhone = whatsappPhone !== undefined ? String(whatsappPhone || '').trim() : undefined;
+  let normalizedPhone;
+  if (rawPhone !== undefined) {
+    if (rawPhone) {
+      normalizedPhone = normalizeWhatsAppPhone(rawPhone);
+      if (!normalizedPhone || !/^\+\d{8,15}$/.test(normalizedPhone)) {
+        return sendErr(res, req, 'Enter a valid WhatsApp mobile number (8–15 digits with country code, e.g. +919876543210).', 400);
+      }
+    } else {
+      normalizedPhone = '';
+    }
+  }
+  const effectivePhone = normalizedPhone !== undefined ? normalizedPhone : (current?.whatsappPhone || req.user.phone || '');
 
   if (linked === true && !effectivePhone) {
     return sendErr(res, req, 'Enter a valid WhatsApp phone number to link your account.', 400);
-  }
-  if (cleanedPhone && !/^\+?[0-9\s-]{8,18}$/.test(cleanedPhone)) {
-    return sendErr(res, req, 'Phone number must be 8–18 digits (E.164 format recommended).', 400);
   }
 
   const nextChannels = {
@@ -298,23 +302,25 @@ whatsappRouter.put('/link', asyncHandler(async (req, res) => {
   };
 
   const updated = await updatePreferences(req.user._id, {
-    ...(cleanedPhone !== undefined ? { whatsappPhone: cleanedPhone } : {}),
+    ...(normalizedPhone !== undefined ? { whatsappPhone: normalizedPhone } : {}),
     channels: nextChannels,
     ...(preferences && typeof preferences === 'object' ? { preferences } : {}),
   });
 
-  if (cleanedPhone && !req.user.phone) {
-    await User.findByIdAndUpdate(req.user._id, { $set: { phone: cleanedPhone } });
+  if (normalizedPhone && !req.user.phone) {
+    await User.findByIdAndUpdate(req.user._id, { $set: { phone: normalizedPhone } });
   }
 
+  const finalPhone = updated?.whatsappPhone || req.user.phone || '';
   const payload = {
     ok: true,
-    linked: Boolean(updated?.channels?.whatsapp && (updated?.whatsappPhone || req.user.phone)),
+    linked: Boolean(updated?.channels?.whatsapp && finalPhone),
     channelEnabled: Boolean(updated?.channels?.whatsapp),
-    whatsappPhone: updated?.whatsappPhone || req.user.phone || '',
+    whatsappPhone: finalPhone,
     preferences: updated?.preferences || {},
   };
   emitToRoom(req.io, `user:${req.user._id}`, 'whatsapp:updated', payload);
+  emitToRoom(req.io, `user:${req.user._id}`, 'notifications:prefs-updated', updated);
   return res.json(payload);
 }));
 
@@ -325,10 +331,10 @@ whatsappRouter.get('/messages', asyncHandler(async (req, res) => {
       { 'metadata.channel': 'whatsapp' },
       { 'delivery.whatsapp.status': 'sent' },
     ],
-  }).sort({ createdAt: 1 }).limit(100).lean();
+  }).sort({ createdAt: -1 }).limit(100).lean();
   return res.json({
     ok: true,
-    messages: docs.map(serializeWhatsAppEntry),
+    messages: docs.reverse().map(serializeWhatsAppEntry),
   });
 }));
 
@@ -336,17 +342,31 @@ whatsappRouter.post('/send', asyncHandler(async (req, res) => {
   const { to, message } = req.body || {};
   const cleanMsg = String(message || '').trim();
   if (!cleanMsg) return sendErr(res, req, 'Message text is required.', 400);
+  if (cleanMsg.length > 1600) return sendErr(res, req, 'Message cannot exceed 1600 characters.', 400);
 
   const cid = req.collegeId || req.user.collegeId || null;
   const [prefs, college] = await Promise.all([
     getPreferences(req.user._id),
     cid ? College.findById(cid).select('name phone').lean() : Promise.resolve(null),
   ]);
-  const targetPhone = String(to || prefs?.whatsappPhone || req.user.phone || '').trim();
-  const configured = isWhatsAppConfigured() && Boolean(process.env.TWILIO_WHATSAPP_FROM);
+  const ownPhones = [prefs?.whatsappPhone, req.user.phone]
+    .map((p) => normalizeWhatsAppPhone(p))
+    .filter(Boolean);
+  const requestedTo = normalizeWhatsAppPhone(to || '');
+  if (!isAdminUser(req.user) && requestedTo) {
+    const requestedTail = requestedTo.slice(-10);
+    const matchesOwn = ownPhones.some((p) => p.slice(-10) === requestedTail);
+    if (!matchesOwn) {
+      return sendErr(res, req, 'You can only send WhatsApp messages to your own linked number.', 403);
+    }
+  }
+
+  const targetPhone = requestedTo || ownPhones[0] || '';
+  const configured = isWhatsAppProviderReady();
   const delivery = configured && targetPhone
     ? await sendWhatsApp(targetPhone, cleanMsg)
     : { success: false, skipped: true };
+  const waStatus = delivery.success ? 'sent' : (delivery.skipped ? 'pending' : 'failed');
 
   const sentDoc = await Notification.create({
     userId: req.user._id,
@@ -357,7 +377,7 @@ whatsappRouter.post('/send', asyncHandler(async (req, res) => {
     isRead: true,
     delivery: {
       whatsapp: {
-        status: delivery.success ? 'sent' : 'pending',
+        status: waStatus,
         sentAt: new Date(),
         ...(delivery.error ? { error: delivery.error } : {}),
       },
@@ -400,6 +420,7 @@ whatsappRouter.post('/send', asyncHandler(async (req, res) => {
     queued: !delivery.success,
     sent: Boolean(delivery.success),
     sid: delivery.sid || null,
+    deliveryError: delivery.error || null,
     providerConfigured: configured,
     to: targetPhone ? targetPhone.slice(-4).padStart(10, '*') : 'Campus Support',
     messageRecord: sentSerialized,
@@ -410,12 +431,13 @@ whatsappRouter.post('/send', asyncHandler(async (req, res) => {
 whatsappRouter.post('/test', asyncHandler(async (req, res) => {
   const cid = req.collegeId || req.user.collegeId || null;
   const prefs = await getPreferences(req.user._id);
-  const targetPhone = String(prefs?.whatsappPhone || req.user.phone || '').trim();
-  const configured = isWhatsAppConfigured() && Boolean(process.env.TWILIO_WHATSAPP_FROM);
+  const targetPhone = normalizeWhatsAppPhone(prefs?.whatsappPhone || req.user.phone || '');
+  const configured = isWhatsAppProviderReady();
   const body = `VishvaERP real-time test alert verified for ${req.user.name || 'user'} (${new Date().toLocaleTimeString()}).`;
   const delivery = configured && targetPhone
     ? await sendWhatsApp(targetPhone, body)
     : { success: false, skipped: true };
+  const waStatus = delivery.success ? 'sent' : (delivery.skipped ? 'pending' : 'failed');
 
   const doc = await Notification.create({
     userId: req.user._id,
@@ -425,7 +447,11 @@ whatsappRouter.post('/test', asyncHandler(async (req, res) => {
     type: 'info',
     isRead: false,
     delivery: {
-      whatsapp: { status: delivery.success ? 'sent' : 'pending', sentAt: new Date() },
+      whatsapp: {
+        status: waStatus,
+        sentAt: new Date(),
+        ...(delivery.error ? { error: delivery.error } : {}),
+      },
     },
     metadata: {
       channel: 'whatsapp',
@@ -442,6 +468,7 @@ whatsappRouter.post('/test', asyncHandler(async (req, res) => {
   return res.json({
     ok: true,
     sent: Boolean(delivery.success),
+    deliveryError: delivery.error || null,
     providerConfigured: configured,
     messageRecord: serialized,
   });
@@ -449,12 +476,83 @@ whatsappRouter.post('/test', asyncHandler(async (req, res) => {
 
 whatsappRouter.post('/broadcast', authorize(...ADMIN_ROLES), asyncHandler(async (req, res) => {
   const { message, role = 'student' } = req.body || {};
-  if (!message) return sendErr(res, req, 'message is required.', 400);
-  const users = await User.find({ ...collegeFilter(req), role: { $in: [role] } }).select('phone').lean();
-  const phones = users.map((u) => u.phone).filter(Boolean);
-  const configured = isWhatsAppConfigured() && Boolean(process.env.TWILIO_WHATSAPP_FROM);
-  const dispatch = configured && phones.length ? await sendBulkWhatsApp(phones, String(message)) : null;
-  return res.json({ ok: true, targetCount: users.length, queued: true, sent: dispatch?.sent || 0, providerConfigured: configured });
+  const cleanMsg = String(message || '').trim();
+  if (!cleanMsg) return sendErr(res, req, 'message is required.', 400);
+  if (cleanMsg.length > 1600) return sendErr(res, req, 'Message cannot exceed 1600 characters.', 400);
+
+  const roleMap = {
+    student: ['student'],
+    parent: ['parent'],
+    faculty: ['faculty'],
+    staff: ['accountant', 'librarian', 'warden', 'transport'],
+    college_admin: ['collegeAdmin', 'college_admin'],
+    collegeAdmin: ['collegeAdmin', 'college_admin'],
+    all: null,
+  };
+  const resolvedRoles = Object.prototype.hasOwnProperty.call(roleMap, role) ? roleMap[role] : [role];
+  const userFilter = {
+    ...collegeFilter(req),
+    isActive: { $ne: false },
+    ...(resolvedRoles ? { role: { $in: resolvedRoles } } : {}),
+  };
+  const users = await User.find(userFilter).select('_id collegeId phone').limit(2000).lean();
+  const userIds = users.map((u) => u._id);
+  const prefsDocs = userIds.length
+    ? await ParentNotificationPreference.find({ userId: { $in: userIds } }).select('userId whatsappPhone').lean()
+    : [];
+  const prefPhoneByUser = new Map(prefsDocs.map((p) => [String(p.userId), p.whatsappPhone]));
+
+  const targetPhones = [];
+  for (const u of users) {
+    const normalized = normalizeWhatsAppPhone(prefPhoneByUser.get(String(u._id)) || u.phone || '');
+    if (normalized) targetPhones.push(normalized);
+  }
+  const uniquePhones = [...new Set(targetPhones)];
+  const configured = isWhatsAppProviderReady();
+  const dispatch = configured && uniquePhones.length ? await sendBulkWhatsApp(uniquePhones, cleanMsg) : null;
+
+  let docs = [];
+  if (users.length > 0) {
+    docs = await Notification.insertMany(
+      users.map((u) => {
+        const targetPhone = normalizeWhatsAppPhone(prefPhoneByUser.get(String(u._id)) || u.phone || '');
+        return {
+          userId: u._id,
+          collegeId: u.collegeId || req.collegeId || req.user.collegeId || null,
+          title: 'Campus WhatsApp Broadcast',
+          body: cleanMsg,
+          type: 'info',
+          isRead: false,
+          delivery: {
+            whatsapp: {
+              status: configured && targetPhone ? 'sent' : 'pending',
+              sentAt: new Date(),
+            },
+          },
+          metadata: {
+            channel: 'whatsapp',
+            direction: 'received',
+            to: targetPhone || 'In-App Broadcast',
+            broadcastBy: String(req.user._id),
+            targetRole: role,
+          },
+        };
+      })
+    );
+    for (const doc of docs) {
+      emitToRoom(req.io, `user:${doc.userId}`, 'whatsapp:message', serializeWhatsAppEntry(doc));
+      emitNotification(doc.userId, doc);
+    }
+  }
+
+  return res.json({
+    ok: true,
+    targetCount: users.length,
+    queued: true,
+    sent: dispatch?.sent || 0,
+    inAppDelivered: docs.length,
+    providerConfigured: configured,
+  });
 }));
 
 // ── 5. Android & Unified Live Sessions Facade (/api/live-classes) ──────────────

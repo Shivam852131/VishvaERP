@@ -1,11 +1,12 @@
 const assert = require('assert');
-const { setIO, getIO, emitNotification, emitDataChange, emitDirectMessage } = require('../backend/utils/realtime');
+const { setIO, getIO, emitToRoom, emitNotification, emitDataChange, emitDirectMessage } = require('../backend/utils/realtime');
 
 console.log('--- RUNNING NOTIFICATION REAL-TIME VERIFICATION TESTS ---');
 
 // Test 1: Realtime module exports
 assert.strictEqual(typeof setIO, 'function', 'setIO must be a function');
 assert.strictEqual(typeof getIO, 'function', 'getIO must be a function');
+assert.strictEqual(typeof emitToRoom, 'function', 'emitToRoom must be a function');
 assert.strictEqual(typeof emitNotification, 'function', 'emitNotification must be a function');
 console.log('✓ Test 1 Passed: Realtime exports are properly defined');
 
@@ -51,6 +52,15 @@ assert.strictEqual(emittedEvents.some(e => e.room === 'college:col_1' && e.event
 assert.strictEqual(emittedEvents.some(e => e.room === 'user:u1' && e.event === 'erp:data-change'), true);
 assert.strictEqual(emittedEvents.some(e => e.room === 'role:student' && e.event === 'erp:data-change'), true);
 console.log('✓ Test 4 Passed: emitDataChange successfully broadcasts using global IO');
+
+// Test 4b: emitToRoom broadcasts directly to room
+emittedEvents.length = 0;
+emitToRoom(null, 'user:user_999', 'whatsapp:updated', { linked: true });
+assert.strictEqual(emittedEvents.length, 1);
+assert.strictEqual(emittedEvents[0].room, 'user:user_999');
+assert.strictEqual(emittedEvents[0].event, 'whatsapp:updated');
+assert.strictEqual(emittedEvents[0].payload.linked, true);
+console.log('✓ Test 4b Passed: emitToRoom successfully broadcasts using global IO');
 
 // Test 5: Verify Notification model schema allows custom types
 const { Notification } = require('../backend/models/Communication');

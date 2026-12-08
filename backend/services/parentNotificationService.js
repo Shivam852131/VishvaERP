@@ -4,7 +4,7 @@ const User = require('../models/User');
 const pushService = require('./pushNotificationService');
 const emailService = require('./emailService');
 const whatsappService = require('./whatsappService');
-const { emitNotification, getIO } = require('../utils/realtime');
+const { emitNotification, emitToRoom, getIO } = require('../utils/realtime');
 
 const TEMPLATES = {
   attendance: {
@@ -191,12 +191,13 @@ function isQuietHours(prefs) {
 async function getPreferences(parentId) {
   let prefs = await ParentNotificationPreference.findOne({ userId: parentId });
   if (!prefs) {
-    const parent = await User.findById(parentId).select('collegeId');
+    const parent = await User.findById(parentId).select('collegeId').lean();
     if (parent) {
-      prefs = await ParentNotificationPreference.create({
-        userId: parentId,
-        collegeId: parent.collegeId,
-      });
+      prefs = await ParentNotificationPreference.findOneAndUpdate(
+        { userId: parentId },
+        { $setOnInsert: { userId: parentId, collegeId: parent.collegeId || null } },
+        { new: true, upsert: true, setDefaultsOnInsert: true }
+      );
     }
   }
   return prefs;
@@ -246,11 +247,30 @@ async function sendParentNotification(parentId, eventType, data, options = {}) {
   }
 
   // WhatsApp notification
+  let whatsappEntry = null;
   if (prefs.channels.whatsapp && pref.whatsapp && (prefs.whatsappPhone || parent?.phone)) {
     const whatsappText = template.whatsapp(data);
     if (whatsappText) {
       const phone = prefs.whatsappPhone || parent.phone;
       results.whatsapp = await whatsappService.sendWhatsApp(phone, whatsappText);
+      const waStatus = results.whatsapp?.success ? 'sent' : (results.whatsapp?.skipped ? 'pending' : 'failed');
+      notification.delivery = {
+        ...(notification.delivery || {}),
+        whatsapp: {
+          status: waStatus,
+          sentAt: new Date(),
+          ...(results.whatsapp?.error ? { error: results.whatsapp.error } : {}),
+        },
+      };
+      notification.metadata = {
+        ...(notification.metadata || {}),
+        channel: 'whatsapp',
+        direction: 'received',
+        to: phone,
+        sid: results.whatsapp?.sid || null,
+      };
+      await notification.save();
+      whatsappEntry = whatsappService.serializeWhatsAppEntry(notification);
     }
   } else {
     results.whatsapp = { skipped: true, reason: 'disabled' };
@@ -264,6 +284,9 @@ async function sendParentNotification(parentId, eventType, data, options = {}) {
   } else {
     emitNotification(parentId, notification);
   }
+  if (whatsappEntry) {
+    emitToRoom(io, `user:${parentId}`, 'whatsapp:message', whatsappEntry);
+  }
 
   return { success: true, results };
 }
@@ -276,10 +299,29 @@ async function sendBulkParentNotifications(parentIds, eventType, data, options =
   return { success: true, sent, failed: results.length - sent, total: results.length };
 }
 
+function mergePlainSubdoc(existingSub, patchSub) {
+  const base = existingSub?.toObject ? existingSub.toObject() : { ...(existingSub || {}) };
+  if (!patchSub || typeof patchSub !== 'object' || Array.isArray(patchSub)) return base;
+  return { ...base, ...patchSub };
+}
+
+function mergePreferencesMap(existingPrefs, patchPrefs) {
+  const base = existingPrefs?.toObject ? existingPrefs.toObject() : { ...(existingPrefs || {}) };
+  if (!patchPrefs || typeof patchPrefs !== 'object' || Array.isArray(patchPrefs)) return base;
+  const merged = { ...base };
+  for (const [eventKey, val] of Object.entries(patchPrefs)) {
+    if (val && typeof val === 'object' && !Array.isArray(val)) {
+      merged[eventKey] = mergePlainSubdoc(base[eventKey], val);
+    }
+  }
+  return merged;
+}
+
 async function updatePreferences(parentId, updates) {
   // Only the preference fields themselves may be written by the client.
   // A raw payload would allow overwriting `collegeId` / `userId` and would
   // produce duplicate-key errors on the unique `userId` index.
+  const existing = await getPreferences(parentId);
   const writable = {};
   const ALLOWED = [
     'channels',
@@ -292,18 +334,27 @@ async function updatePreferences(parentId, updates) {
   ];
   if (updates && typeof updates === 'object') {
     for (const key of ALLOWED) {
-      if (updates[key] !== undefined) writable[key] = updates[key];
+      if (updates[key] === undefined) continue;
+      if (key === 'channels' || key === 'quietHours' || key === 'pushSettings') {
+        writable[key] = mergePlainSubdoc(existing?.[key], updates[key]);
+      } else if (key === 'preferences') {
+        writable[key] = mergePreferencesMap(existing?.[key], updates[key]);
+      } else {
+        writable[key] = updates[key];
+      }
     }
   }
 
-  let collegeId = null;
-  const parent = await User.findById(parentId).select('collegeId');
-  collegeId = parent?.collegeId || null;
+  let collegeId = existing?.collegeId || null;
+  if (!collegeId) {
+    const parent = await User.findById(parentId).select('collegeId').lean();
+    collegeId = parent?.collegeId || null;
+  }
 
   const prefs = await ParentNotificationPreference.findOneAndUpdate(
     { userId: parentId },
     { $set: writable, ...(collegeId ? { $setOnInsert: { collegeId } } : {}) },
-    { new: true, upsert: true }
+    { new: true, upsert: true, setDefaultsOnInsert: true }
   );
   return prefs;
 }

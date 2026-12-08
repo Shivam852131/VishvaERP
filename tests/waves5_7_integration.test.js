@@ -8,6 +8,7 @@ process.env.MONGO_URI = 'mongodb://127.0.0.1:27017/vishva_erp_waves57_test';
 const assert = require('assert');
 const mongoose = require('mongoose');
 const request = require('supertest');
+const { io: ioClient } = require('socket.io-client');
 const app = require('../backend/server');
 const College = require('../backend/models/College');
 const Subscription = require('../backend/models/Subscription');
@@ -204,6 +205,129 @@ async function runSuite() {
     assert.strictEqual(waForbidden.status, 403);
     const waOk = await request(app).post('/api/twilio/whatsapp/broadcast').set('Authorization', `Bearer ${s.adminAToken}`).send({ message: 'Holiday tomorrow' });
     assert.strictEqual(waOk.status, 200);
+    assert.strictEqual(waOk.body.inAppDelivered, 1);
+
+    // End-to-end WhatsApp Link, Preferences, Real-time Chat, Test & Socket.IO Verification
+    await new Promise((resolve) => app.server.listen(0, '127.0.0.1', resolve));
+    const { port } = app.server.address();
+    const receivedSocketEvents = [];
+    const stuSocket = ioClient(`http://127.0.0.1:${port}`, {
+      transports: ['websocket'],
+      auth: { token: s.stuAToken },
+      reconnection: false,
+    });
+    await new Promise((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error('Socket connect timeout')), 5000);
+      stuSocket.on('socket:ready', () => { clearTimeout(t); resolve(); });
+      stuSocket.on('connect_error', (err) => { clearTimeout(t); reject(err); });
+    });
+    stuSocket.on('whatsapp:updated', (p) => receivedSocketEvents.push({ event: 'whatsapp:updated', payload: p }));
+    stuSocket.on('whatsapp:message', (p) => receivedSocketEvents.push({ event: 'whatsapp:message', payload: p }));
+    stuSocket.on('notifications:prefs-updated', (p) => receivedSocketEvents.push({ event: 'notifications:prefs-updated', payload: p }));
+
+    try {
+      const waStatus0 = await request(app)
+        .get('/api/twilio/whatsapp/status')
+        .set('X-Client-Dialect', 'android')
+        .set('Authorization', `Bearer ${s.stuAToken}`);
+      assert.strictEqual(waStatus0.status, 200);
+      assert.strictEqual(waStatus0.body.linked, false);
+
+      // Invalid phone rejected cleanly with 400
+      const waBad = await request(app)
+        .put('/api/twilio/whatsapp/link')
+        .set('X-Client-Dialect', 'android')
+        .set('Authorization', `Bearer ${s.stuAToken}`)
+        .send({ whatsappPhone: '123', linked: true });
+      assert.strictEqual(waBad.status, 400);
+
+      // Link formatted phone +91 98765-43210 -> succeeds, normalizes, and emits real-time whatsapp:updated
+      const waLink = await request(app)
+        .put('/api/twilio/whatsapp/link')
+        .set('X-Client-Dialect', 'android')
+        .set('Authorization', `Bearer ${s.stuAToken}`)
+        .send({ whatsappPhone: '+91 98765-43210', linked: true });
+      assert.strictEqual(waLink.status, 200, waLink.text);
+      assert.strictEqual(waLink.body.linked, true);
+      assert.strictEqual(waLink.body.whatsappPhone, '+919876543210');
+
+      // Partial preferences toggle preserves sibling fields (push, email, threshold)
+      const waToggle = await request(app)
+        .put('/api/twilio/whatsapp/link')
+        .set('X-Client-Dialect', 'android')
+        .set('Authorization', `Bearer ${s.stuAToken}`)
+        .send({ preferences: { attendance: { whatsapp: true } } });
+      assert.strictEqual(waToggle.status, 200, waToggle.text);
+      assert.strictEqual(waToggle.body.preferences.attendance.whatsapp, true);
+      assert.strictEqual(waToggle.body.preferences.attendance.push, true);
+      assert.strictEqual(waToggle.body.preferences.attendance.threshold, 75);
+
+      // Notification preferences PUT also succeeds and emits real-time updates
+      const prefPut = await request(app)
+        .put('/api/notification-preferences/preferences')
+        .set('X-Client-Dialect', 'android')
+        .set('Authorization', `Bearer ${s.stuAToken}`)
+        .send({ pushSettings: { vibrate: false } });
+      assert.strictEqual(prefPut.status, 200, prefPut.text);
+
+      // Non-admin cannot send WhatsApp to an arbitrary third-party phone
+      const waThirdParty = await request(app)
+        .post('/api/twilio/whatsapp/send')
+        .set('X-Client-Dialect', 'android')
+        .set('Authorization', `Bearer ${s.stuAToken}`)
+        .send({ to: '+919999988888', message: 'Unauthorized target' });
+      assert.strictEqual(waThirdParty.status, 403);
+
+      // Self WhatsApp chat send + instant Campus Desk reply + test alert
+      const waSend = await request(app)
+        .post('/api/twilio/whatsapp/send')
+        .set('X-Client-Dialect', 'android')
+        .set('Authorization', `Bearer ${s.stuAToken}`)
+        .send({ to: '+919876543210', message: 'Confirm attendance' });
+      assert.strictEqual(waSend.status, 200, waSend.text);
+      assert.ok(waSend.body.messageRecord && waSend.body.replyRecord);
+
+      const waTest = await request(app)
+        .post('/api/twilio/whatsapp/test')
+        .set('X-Client-Dialect', 'android')
+        .set('Authorization', `Bearer ${s.stuAToken}`)
+        .send({});
+      assert.strictEqual(waTest.status, 200, waTest.text);
+      assert.ok(waTest.body.messageRecord);
+
+      const waMsgs = await request(app)
+        .get('/api/twilio/whatsapp/messages')
+        .set('X-Client-Dialect', 'android')
+        .set('Authorization', `Bearer ${s.stuAToken}`);
+      assert.strictEqual(waMsgs.status, 200);
+      assert.ok(waMsgs.body.messages.length >= 4, 'Must include broadcast, sent, reply, and test messages');
+
+      // Admin broadcast also delivers in real-time over Socket.IO
+      const waCast = await request(app)
+        .post('/api/twilio/whatsapp/broadcast')
+        .set('Authorization', `Bearer ${s.adminAToken}`)
+        .send({ role: 'student', message: 'Exam forms open today' });
+      assert.strictEqual(waCast.status, 200);
+
+      // Wait briefly for Socket.IO delivery
+      await new Promise((r) => setTimeout(r, 150));
+      assert.ok(receivedSocketEvents.some((e) => e.event === 'whatsapp:updated' && e.payload.linked === true), 'Must receive real-time whatsapp:updated');
+      assert.ok(receivedSocketEvents.some((e) => e.event === 'notifications:prefs-updated'), 'Must receive real-time notifications:prefs-updated');
+      assert.ok(receivedSocketEvents.some((e) => e.event === 'whatsapp:message' && e.payload.text === 'Confirm attendance'), 'Must receive sent whatsapp:message in real-time');
+      assert.ok(receivedSocketEvents.some((e) => e.event === 'whatsapp:message' && e.payload.text === 'Exam forms open today'), 'Must receive broadcast whatsapp:message in real-time');
+
+      // Pause Link succeeds cleanly
+      const waPause = await request(app)
+        .put('/api/twilio/whatsapp/link')
+        .set('X-Client-Dialect', 'android')
+        .set('Authorization', `Bearer ${s.stuAToken}`)
+        .send({ linked: false });
+      assert.strictEqual(waPause.status, 200);
+      assert.strictEqual(waPause.body.linked, false);
+    } finally {
+      stuSocket.close();
+      app.server.close();
+    }
   });
 
   await test('Wave 7: ExamPrep server scoring, dual /quizzes & /exam-prep parity, Skills & AI predictor, Mentorship escapeRegex', async () => {

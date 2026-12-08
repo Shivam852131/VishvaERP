@@ -12,9 +12,25 @@ const getMyPreferences = asyncHandler(async (req, res) => {
 });
 
 const updateMyPreferences = asyncHandler(async (req, res) => {
-  const prefs = await updatePreferences(req.user._id, req.body);
+  const body = { ...(req.body || {}) };
+  if (typeof body.whatsappPhone === 'string' && body.whatsappPhone.trim()) {
+    const normalized = whatsappService.normalizeWhatsAppPhone(body.whatsappPhone);
+    if (!normalized || !/^\+\d{8,15}$/.test(normalized)) {
+      return res.status(400).json({ success: false, message: 'Enter a valid WhatsApp phone number (8–15 digits with country code).' });
+    }
+    body.whatsappPhone = normalized;
+  }
+  const prefs = await updatePreferences(req.user._id, body);
   if (prefs) {
     emitToRoom(req.io, `user:${req.user._id}`, 'notifications:prefs-updated', prefs);
+    const phone = prefs.whatsappPhone || req.user.phone || '';
+    emitToRoom(req.io, `user:${req.user._id}`, 'whatsapp:updated', {
+      ok: true,
+      linked: Boolean(prefs.channels?.whatsapp && phone),
+      channelEnabled: Boolean(prefs.channels?.whatsapp),
+      whatsappPhone: phone,
+      preferences: prefs.preferences || {},
+    });
   }
   res.json({ success: true, prefs, message: 'Preferences updated' });
 });
@@ -32,14 +48,7 @@ const getChannelStatus = asyncHandler(async (req, res) => {
 });
 
 const sendTestNotification = asyncHandler(async (req, res) => {
-  const { channel, eventType = 'info' } = req.body;
-  const data = {
-    studentName: 'Test Student',
-    date: new Date().toLocaleDateString(),
-    status: 'Present',
-    percentage: 85,
-    subject: 'Test Subject',
-  };
+  const { channel } = req.body;
 
   let result;
   if (channel === 'push') {
@@ -58,9 +67,33 @@ const sendTestNotification = asyncHandler(async (req, res) => {
     emitNotification(req.user._id, doc);
   } else if (channel === 'whatsapp') {
     const prefs = await getPreferences(req.user._id);
-    const phone = prefs?.whatsappPhone || req.user.phone;
+    const phone = whatsappService.normalizeWhatsAppPhone(prefs?.whatsappPhone || req.user.phone || '');
     if (!phone) return res.status(400).json({ success: false, message: 'No phone number found. Please add WhatsApp phone in preferences.' });
-    result = await whatsappService.sendWhatsApp(phone, '🔔 *Test Notification*\n\nThis is a test WhatsApp notification from VishvaERP.\n\n- VishvaERP Team');
+    const testBody = '🔔 *Test Notification*\n\nThis is a test WhatsApp notification from VishvaERP.\n\n- VishvaERP Team';
+    result = await whatsappService.sendWhatsApp(phone, testBody);
+    const doc = await Notification.create({
+      userId: req.user._id,
+      collegeId: req.collegeId || req.user.collegeId || null,
+      title: 'WhatsApp Test Alert',
+      body: testBody,
+      type: 'info',
+      isRead: false,
+      delivery: {
+        whatsapp: {
+          status: result?.success ? 'sent' : (result?.skipped ? 'pending' : 'failed'),
+          sentAt: new Date(),
+          ...(result?.error ? { error: result.error } : {}),
+        },
+      },
+      metadata: {
+        channel: 'whatsapp',
+        direction: 'system',
+        to: phone,
+        sid: result?.sid || null,
+      },
+    });
+    emitToRoom(req.io, `user:${req.user._id}`, 'whatsapp:message', whatsappService.serializeWhatsAppEntry(doc));
+    emitNotification(req.user._id, doc);
   } else {
     return res.status(400).json({ success: false, message: 'Invalid channel. Use push, email, or whatsapp.' });
   }
