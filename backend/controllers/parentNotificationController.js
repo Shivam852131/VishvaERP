@@ -2,7 +2,7 @@ const asyncHandler = require('../middleware/asyncHandler');
 const { getPreferences, updatePreferences, TEMPLATES } = require('../services/parentNotificationService');
 const pushService = require('../services/pushNotificationService');
 const { Notification } = require('../models/Communication');
-const { emitNotification } = require('../utils/realtime');
+const { emitNotification, emitToRoom } = require('../utils/realtime');
 const emailService = require('../services/emailService');
 const whatsappService = require('../services/whatsappService');
 
@@ -13,6 +13,9 @@ const getMyPreferences = asyncHandler(async (req, res) => {
 
 const updateMyPreferences = asyncHandler(async (req, res) => {
   const prefs = await updatePreferences(req.user._id, req.body);
+  if (prefs) {
+    emitToRoom(req.io, `user:${req.user._id}`, 'notifications:prefs-updated', prefs);
+  }
   res.json({ success: true, prefs, message: 'Preferences updated' });
 });
 
