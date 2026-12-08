@@ -606,6 +606,12 @@ async function runSuite() {
       assert.strictEqual(checkAccess(findAuthorizeLayer(notifPrefRouter, '/preferences', 'put'), r), 200);
     }
 
+    const notifRouter = require('../backend/routes/notifications');
+    assert.strictEqual(checkAccess(findAuthorizeLayer(notifRouter, '/broadcast', 'post'), 'superadmin'), 200);
+    assert.strictEqual(checkAccess(findAuthorizeLayer(notifRouter, '/broadcast', 'post'), 'collegeAdmin'), 200);
+    assert.strictEqual(checkAccess(findAuthorizeLayer(notifRouter, '/broadcast', 'post'), 'student'), 403);
+    assert.strictEqual(checkAccess(findAuthorizeLayer(notifRouter, '/broadcast', 'post'), 'faculty'), 403);
+
     const adminUsersSrc = fs.readFileSync(path.resolve(__dirname, '../backend/routes/adminUsers.js'), 'utf8');
     const collegeAdminSrc = fs.readFileSync(path.resolve(__dirname, '../backend/controllers/collegeAdminController.js'), 'utf8');
     for (const r of ['accountant', 'librarian', 'warden', 'transport']) {

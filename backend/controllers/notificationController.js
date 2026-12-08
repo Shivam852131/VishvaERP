@@ -130,7 +130,7 @@ const sendSelfTestNotification = asyncHandler(async (req, res) => {
 
   const notification = await Notification.create({
     userId: req.user._id,
-    collegeId: req.user.collegeId,
+    collegeId: req.collegeId || req.user.collegeId || null,
     title: String(title).trim(),
     body: String(body).trim(),
     type: type || 'info',
@@ -147,6 +147,59 @@ const sendSelfTestNotification = asyncHandler(async (req, res) => {
   res.status(201).json({ success: true, notification, unreadCount, message: 'Live notification dispatched' });
 });
 
+const broadcastNotifications = asyncHandler(async (req, res) => {
+  const { title, body, targetRole = 'all', type = 'info' } = req.body || {};
+  if (!title || !String(title).trim() || !body || !String(body).trim()) {
+    return res.status(400).json({ success: false, message: 'Title and message body are required' });
+  }
+
+  const filter = { isActive: { $ne: false } };
+  if (!isSuperAdmin(req.user) || req.collegeId || req.body?.collegeId) {
+    const cid = req.collegeId || req.body?.collegeId || req.user.collegeId;
+    if (cid) filter.collegeId = cid;
+  }
+  if (targetRole && targetRole !== 'all') {
+    const roleMap = {
+      student: ['student'],
+      parent: ['parent'],
+      faculty: ['faculty'],
+      staff: ['accountant', 'librarian', 'warden', 'transport'],
+    };
+    const allowed = roleMap[targetRole];
+    if (allowed) filter.role = { $in: allowed };
+  }
+
+  const recipients = await User.find(filter).select('_id collegeId').limit(2000).lean();
+  if (!recipients.length) {
+    return res.json({ success: true, sentCount: 0, message: 'No active users matched this target audience.' });
+  }
+
+  const docs = await Notification.insertMany(
+    recipients.map((u) => ({
+      userId: u._id,
+      collegeId: u.collegeId || req.collegeId || req.user.collegeId || null,
+      title: String(title).trim(),
+      body: String(body).trim(),
+      type: type || 'info',
+      isRead: false,
+      metadata: { broadcastBy: String(req.user._id), targetRole },
+    }))
+  );
+
+  for (const doc of docs) {
+    emitNotification(doc.userId, doc);
+    if (req.io) {
+      req.io.to(`user:${doc.userId}`).emit('notification', doc);
+    }
+  }
+
+  return res.status(201).json({
+    success: true,
+    sentCount: docs.length,
+    message: `Broadcast delivered in real time to ${docs.length} user(s).`,
+  });
+});
+
 module.exports = {
   getNotifications,
   createNotification,
@@ -154,5 +207,6 @@ module.exports = {
   markAllAsRead,
   deleteNotification,
   sendSelfTestNotification,
+  broadcastNotifications,
 };
 

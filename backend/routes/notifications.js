@@ -12,6 +12,7 @@ const {
   markAllAsRead,
   deleteNotification,
   sendSelfTestNotification,
+  broadcastNotifications,
 } = require('../controllers/notificationController');
 
 const router = express.Router();
@@ -24,6 +25,7 @@ router.post('/', authorize('superadmin', 'collegeAdmin'), createNotification);
 router.post('/read-all', markAllAsRead);
 router.post('/read/:id', markAsRead);
 router.post('/test-self', sendSelfTestNotification);
+router.post('/broadcast', authorize('superadmin', 'collegeAdmin'), broadcastNotifications);
 
 router.get('/status', asyncHandler(async (req, res) => {
   res.json({

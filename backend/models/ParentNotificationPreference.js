@@ -63,6 +63,13 @@ const parentNotificationPreferenceSchema = new mongoose.Schema({
     end: { type: String, default: '07:00' },
     timezone: { type: String, default: 'Asia/Kolkata' },
   },
+  pushSettings: {
+    soundName: { type: String, default: 'Campus Chime' },
+    vibrate: { type: Boolean, default: true },
+    dnd: { type: Boolean, default: false },
+    priorityOnly: { type: Boolean, default: false },
+    categories: { type: mongoose.Schema.Types.Mixed, default: {} },
+  },
   language: { type: String, enum: ['en', 'hi', 'ta', 'te', 'kn', 'ml', 'bn', 'gu', 'mr', 'pa'], default: 'en' },
   whatsappPhone: { type: String, trim: true },
   emailAddresses: [{ type: String, trim: true, lowercase: true }],

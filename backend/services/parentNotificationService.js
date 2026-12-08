@@ -285,6 +285,7 @@ async function updatePreferences(parentId, updates) {
     'channels',
     'preferences',
     'quietHours',
+    'pushSettings',
     'language',
     'whatsappPhone',
     'emailAddresses',
