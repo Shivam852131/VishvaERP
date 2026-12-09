@@ -1,7 +1,10 @@
 const crypto = require('crypto');
 const PaymentConfig = require('../models/PaymentConfig');
+const PlatformSetting = require('../models/PlatformSetting');
+const { decrypt } = require('../utils/encryption');
 
 let platformRazorpay;
+const platformDbClients = new Map();
 const collegeRazorpayClients = new Map();
 
 function getPlatformRazorpayConfig() {
@@ -15,6 +18,180 @@ function getPlatformRazorpayConfig() {
   }
 
   return { keyId, keySecret };
+}
+
+function maskSecretValue(value = '') {
+  const s = String(value || '');
+  if (!s) return '';
+  if (s.length <= 8) return '****';
+  return `${s.slice(0, 6)}${'*'.repeat(Math.min(Math.max(s.length - 10, 4), 12))}${s.slice(-4)}`;
+}
+
+async function resolvePlatformRazorpayConfig(options = {}) {
+  const allowEnvFallback = options.allowEnvFallback !== undefined ? Boolean(options.allowEnvFallback) : true;
+  const setting = await PlatformSetting.findOne({ key: 'platform' })
+    .select('subscriptionGateway general')
+    .lean()
+    .catch(() => null);
+
+  const gw = setting?.subscriptionGateway;
+  if (gw && gw.keyId && gw.keySecret) {
+    if (gw.enabled === false) {
+      const error = new Error('Subscription payment gateway is currently paused by Super Admin.');
+      error.statusCode = 503;
+      error.code = 'OWNER_GATEWAY_PAUSED';
+      throw error;
+    }
+    const keySecret = decrypt(gw.keySecret);
+    const webhookSecret = gw.webhookSecret ? decrypt(gw.webhookSecret) : '';
+    return {
+      keyId: String(gw.keyId).trim(),
+      keySecret,
+      webhookSecret,
+      mode: gw.mode || (String(gw.keyId).startsWith('rzp_live_') ? 'live' : 'test'),
+      enabled: true,
+      accountLabel: gw.accountLabel || setting?.general?.platformName || 'Vishva ERP Owner Account',
+      ownerName: gw.ownerName || 'Platform Owner',
+      ownerEmail: gw.ownerEmail || setting?.general?.supportEmail || '',
+      lastVerifiedAt: gw.lastVerifiedAt || null,
+      updatedAt: gw.updatedAt || null,
+      updatedByEmail: gw.updatedByEmail || '',
+      source: 'superadmin_db',
+    };
+  }
+
+  if (allowEnvFallback) {
+    const envKeyId = process.env.PLATFORM_RAZORPAY_KEY_ID || process.env.RAZORPAY_KEY_ID;
+    const envKeySecret = process.env.PLATFORM_RAZORPAY_KEY_SECRET || process.env.RAZORPAY_KEY_SECRET;
+    if (envKeyId && envKeySecret) {
+      return {
+        keyId: String(envKeyId).trim(),
+        keySecret: String(envKeySecret).trim(),
+        webhookSecret: process.env.PLATFORM_RAZORPAY_WEBHOOK_SECRET || process.env.RAZORPAY_WEBHOOK_SECRET || '',
+        mode: String(envKeyId).startsWith('rzp_live_') ? 'live' : 'test',
+        enabled: true,
+        accountLabel: setting?.subscriptionGateway?.accountLabel || 'Vishva ERP Owner Account',
+        ownerName: setting?.subscriptionGateway?.ownerName || 'Platform Owner',
+        ownerEmail: setting?.general?.supportEmail || '',
+        lastVerifiedAt: null,
+        updatedAt: null,
+        updatedByEmail: '',
+        source: 'env',
+      };
+    }
+  }
+
+  const error = new Error('Owner Razorpay account is not configured for subscriptions. Super Admin must add Razorpay keys first.');
+  error.statusCode = 503;
+  error.code = 'OWNER_GATEWAY_NOT_CONFIGURED';
+  throw error;
+}
+
+async function getSafePlatformGatewayStatus() {
+  const setting = await PlatformSetting.findOne({ key: 'platform' })
+    .select('subscriptionGateway general')
+    .lean()
+    .catch(() => null);
+  const gw = setting?.subscriptionGateway;
+
+  if (gw && gw.keyId && gw.keySecret) {
+    let keySecretMasked = '****';
+    try {
+      keySecretMasked = maskSecretValue(decrypt(gw.keySecret));
+    } catch {
+      keySecretMasked = '********';
+    }
+    return {
+      configured: true,
+      enabled: gw.enabled !== false,
+      status: gw.enabled === false ? 'paused' : 'active',
+      mode: gw.mode || (String(gw.keyId).startsWith('rzp_live_') ? 'live' : 'test'),
+      keyId: gw.keyId,
+      keySecretMasked,
+      webhookConfigured: Boolean(gw.webhookSecret),
+      accountLabel: gw.accountLabel || 'Vishva ERP Owner Account',
+      ownerName: gw.ownerName || 'Platform Owner',
+      ownerEmail: gw.ownerEmail || setting?.general?.supportEmail || '',
+      lastVerifiedAt: gw.lastVerifiedAt || null,
+      updatedAt: gw.updatedAt || null,
+      updatedByEmail: gw.updatedByEmail || '',
+      source: 'superadmin_db',
+    };
+  }
+
+  const envKeyId = process.env.PLATFORM_RAZORPAY_KEY_ID || process.env.RAZORPAY_KEY_ID;
+  const envKeySecret = process.env.PLATFORM_RAZORPAY_KEY_SECRET || process.env.RAZORPAY_KEY_SECRET;
+  if (envKeyId && envKeySecret) {
+    return {
+      configured: true,
+      enabled: true,
+      status: 'active',
+      mode: String(envKeyId).startsWith('rzp_live_') ? 'live' : 'test',
+      keyId: envKeyId,
+      keySecretMasked: maskSecretValue(envKeySecret),
+      webhookConfigured: Boolean(process.env.PLATFORM_RAZORPAY_WEBHOOK_SECRET || process.env.RAZORPAY_WEBHOOK_SECRET),
+      accountLabel: gw?.accountLabel || 'Platform Owner (Environment)',
+      ownerName: gw?.ownerName || 'Platform Owner',
+      ownerEmail: gw?.ownerEmail || setting?.general?.supportEmail || '',
+      lastVerifiedAt: null,
+      updatedAt: null,
+      updatedByEmail: '',
+      source: 'env',
+    };
+  }
+
+  return {
+    configured: false,
+    enabled: false,
+    status: 'not_configured',
+    mode: 'test',
+    keyId: '',
+    keySecretMasked: '',
+    webhookConfigured: false,
+    accountLabel: gw?.accountLabel || 'Vishva ERP Owner Account',
+    ownerName: gw?.ownerName || 'Platform Owner',
+    ownerEmail: gw?.ownerEmail || setting?.general?.supportEmail || '',
+    lastVerifiedAt: null,
+    updatedAt: null,
+    updatedByEmail: '',
+    source: 'none',
+  };
+}
+
+async function getPlatformRazorpayClient() {
+  const config = await resolvePlatformRazorpayConfig();
+  const cacheKey = `${config.keyId}:${config.keySecret}`;
+  if (platformDbClients.has(cacheKey)) {
+    return { client: platformDbClients.get(cacheKey), config };
+  }
+  const Razorpay = require('razorpay');
+  const client = new Razorpay({ key_id: config.keyId, key_secret: config.keySecret });
+  platformDbClients.set(cacheKey, client);
+  return { client, config };
+}
+
+async function verifyPlatformRazorpaySignature(orderId, paymentId, signature) {
+  const config = await resolvePlatformRazorpayConfig();
+  return verifyRazorpaySignature(orderId, paymentId, signature, config.keySecret);
+}
+
+async function verifyPlatformWebhookSignature(rawBody, signature) {
+  let secret = '';
+  try {
+    const setting = await PlatformSetting.findOne({ key: 'platform' })
+      .select('subscriptionGateway.webhookSecret')
+      .lean();
+    if (setting?.subscriptionGateway?.webhookSecret) {
+      secret = decrypt(setting.subscriptionGateway.webhookSecret);
+    }
+  } catch {
+    // Fallback cleanly to env secret if DB lookup fails
+  }
+  if (!secret) {
+    secret = process.env.PLATFORM_RAZORPAY_WEBHOOK_SECRET || process.env.RAZORPAY_WEBHOOK_SECRET || '';
+  }
+  if (!secret) return false;
+  return verifyRazorpayWebhookSignature(rawBody, signature, secret);
 }
 
 function getRazorpayConfig() {
@@ -155,21 +332,33 @@ async function verifyCollegeWebhookSignature(rawBody, signature, collegeId) {
   return verifyRazorpayWebhookSignature(rawBody, signature, secret);
 }
 
-async function fetchRazorpayOrder(orderId, collegeId = null) {
+async function fetchRazorpayOrder(orderId, collegeId = null, usePlatformGateway = false) {
   if (!orderId) return null;
-  const client = collegeId ? await getCollegeRazorpay(collegeId) : getRazorpay();
+  if (usePlatformGateway || !collegeId) {
+    const { client } = await getPlatformRazorpayClient();
+    return client.orders.fetch(orderId);
+  }
+  const client = await getCollegeRazorpay(collegeId);
   return client.orders.fetch(orderId);
 }
 
-async function fetchRazorpayPayment(paymentId, collegeId = null) {
+async function fetchRazorpayPayment(paymentId, collegeId = null, usePlatformGateway = false) {
   if (!paymentId) return null;
-  const client = collegeId ? await getCollegeRazorpay(collegeId) : getRazorpay();
+  if (usePlatformGateway || !collegeId) {
+    const { client } = await getPlatformRazorpayClient();
+    return client.payments.fetch(paymentId);
+  }
+  const client = await getCollegeRazorpay(collegeId);
   return client.payments.fetch(paymentId);
 }
 
-async function captureRazorpayPayment(paymentId, amountInPaise, currency = 'INR', collegeId = null) {
+async function captureRazorpayPayment(paymentId, amountInPaise, currency = 'INR', collegeId = null, usePlatformGateway = false) {
   if (!paymentId) return null;
-  const client = collegeId ? await getCollegeRazorpay(collegeId) : getRazorpay();
+  if (usePlatformGateway || !collegeId) {
+    const { client } = await getPlatformRazorpayClient();
+    return client.payments.capture(paymentId, amountInPaise, currency);
+  }
+  const client = await getCollegeRazorpay(collegeId);
   return client.payments.capture(paymentId, amountInPaise, currency);
 }
 
@@ -187,11 +376,12 @@ async function confirmRazorpayPayment(options) {
     expectedAmount,
     currency = 'INR',
     collegeId = null,
+    usePlatformGateway = false,
   } = options || {};
 
   const [order, fetchedPayment] = await Promise.all([
-    fetchRazorpayOrder(orderId, collegeId),
-    fetchRazorpayPayment(paymentId, collegeId),
+    fetchRazorpayOrder(orderId, collegeId, usePlatformGateway),
+    fetchRazorpayPayment(paymentId, collegeId, usePlatformGateway),
   ]);
 
   if (!fetchedPayment) {
@@ -223,7 +413,13 @@ async function confirmRazorpayPayment(options) {
 
   let payment = fetchedPayment;
   if (payment.status === 'authorized') {
-    payment = await captureRazorpayPayment(paymentId, expectedAmountInPaise || Number(payment.amount || 0), currency, collegeId);
+    payment = await captureRazorpayPayment(
+      paymentId,
+      expectedAmountInPaise || Number(payment.amount || 0),
+      currency,
+      collegeId,
+      usePlatformGateway,
+    );
   }
 
   return {
@@ -240,6 +436,11 @@ module.exports = {
   fetchRazorpayPayment,
   getRazorpay,
   getPlatformRazorpayConfig,
+  resolvePlatformRazorpayConfig,
+  getSafePlatformGatewayStatus,
+  getPlatformRazorpayClient,
+  verifyPlatformRazorpaySignature,
+  verifyPlatformWebhookSignature,
   getRazorpayKeyId,
   getCollegeRazorpay,
   getCollegeRazorpayKeyId,

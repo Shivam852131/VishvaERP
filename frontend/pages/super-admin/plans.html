@@ -560,17 +560,23 @@
             <div>
               <div style="display:flex;align-items:center;gap:10px;margin-bottom:4px;flex-wrap:wrap">
                 <h1 data-cms="super-admin.plans.h1.1" style="font-size:22px;font-weight:900;letter-spacing:-0.02em;margin:0">Subscription Plans & Revenue Studio</h1>
-                <span class="gateway-status-pill">
-                  <span class="gateway-status-dot"></span>
-                  Billing Gateway Online (Razorpay / Stripe)
+                <span class="gateway-status-pill" id="ownerGatewayHeroPill">
+                  <span class="gateway-status-dot" id="ownerGatewayHeroDot"></span>
+                  <span id="ownerGatewayHeroText">Checking Owner Razorpay Gateway...</span>
                 </span>
               </div>
               <p style="font-size:13px;color:#CBD5E1;margin:0">
-                Manage SaaS platform tiers, institutional plan provisioning, quota allocations, recurring revenue, and renewals.
+                Configure your Owner Razorpay account to collect all subscription payments from colleges and users, edit SaaS pricing, and manage subscriptions in real time.
               </p>
             </div>
           </div>
           <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+            <button class="btn btn-secondary" onclick="openOwnerGatewayModal()" style="background:rgba(16,185,129,0.2);color:#A7F3D0;border:1px solid rgba(52,211,153,0.4);font-weight:700">
+              <i class="fas fa-wallet"></i> Owner Razorpay
+            </button>
+            <button class="btn btn-secondary" onclick="openEditPricingModal()" style="background:rgba(255,255,255,0.12);color:#FFF;border:1px solid rgba(255,255,255,0.2)">
+              <i class="fas fa-sliders-h"></i> Plan Pricing
+            </button>
             <button class="btn btn-secondary" id="exportPlansBtn" style="background:rgba(255,255,255,0.12);color:#FFF;border:1px solid rgba(255,255,255,0.2)">
               <i class="fas fa-download"></i> Export Billing
             </button>
@@ -640,6 +646,48 @@
         </div>
       </div>
 
+      <!-- Owner Subscription Razorpay Settlement Card -->
+      <div class="card mb-6" style="background:#FFFFFF;border:1px solid #E2E8F0;border-radius:18px;box-shadow:0 2px 12px rgba(15,23,42,0.04)" id="ownerGatewaySection">
+        <div style="padding:18px 22px;border-bottom:1px solid #F1F5F9;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px">
+          <div style="display:flex;align-items:center;gap:12px">
+            <div style="width:42px;height:42px;border-radius:12px;background:linear-gradient(135deg,#059669,#10B981);color:#FFF;display:flex;align-items:center;justify-content:center;font-size:18px">
+              <i class="fas fa-building-columns"></i>
+            </div>
+            <div>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                <h2 style="font-size:16px;font-weight:800;color:#0F172A;margin:0">Owner Razorpay Settlement Account</h2>
+                <span class="badge badge-info" id="ownerGatewayBadge">Loading...</span>
+              </div>
+              <p style="font-size:12px;color:#64748B;margin:2px 0 0">Every college or user subscription purchase transfers directly into this Super Admin Razorpay account.</p>
+            </div>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap" id="ownerGatewayActions">
+            <button class="btn btn-sm btn-primary" onclick="openOwnerGatewayModal()"><i class="fas fa-key"></i> Configure Razorpay</button>
+            <button class="btn btn-sm btn-secondary" onclick="verifyOwnerGateway()"><i class="fas fa-bolt"></i> Test</button>
+            <button class="btn btn-sm btn-secondary" id="toggleOwnerGatewayBtn" onclick="toggleOwnerGateway()"><i class="fas fa-power-off"></i> Toggle</button>
+            <button class="btn btn-sm btn-danger" onclick="removeOwnerGateway()"><i class="fas fa-trash"></i> Remove</button>
+          </div>
+        </div>
+        <div style="padding:18px 22px;display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:14px" id="ownerGatewayMetaGrid">
+          <div style="background:#F8FAFC;border:1px solid #E2E8F0;border-radius:12px;padding:12px">
+            <div style="font-size:11px;color:#64748B;font-weight:700;text-transform:uppercase">Account Label</div>
+            <div style="font-size:14px;font-weight:800;color:#0F172A;margin-top:4px" id="gwAccountLabel">--</div>
+          </div>
+          <div style="background:#F8FAFC;border:1px solid #E2E8F0;border-radius:12px;padding:12px">
+            <div style="font-size:11px;color:#64748B;font-weight:700;text-transform:uppercase">Razorpay Key ID</div>
+            <div style="font-size:13px;font-weight:700;color:#0F172A;margin-top:4px;word-break:break-all" id="gwKeyId">Not Configured</div>
+          </div>
+          <div style="background:#F8FAFC;border:1px solid #E2E8F0;border-radius:12px;padding:12px">
+            <div style="font-size:11px;color:#64748B;font-weight:700;text-transform:uppercase">Key Secret & Webhook</div>
+            <div style="font-size:13px;font-weight:700;color:#0F172A;margin-top:4px" id="gwSecretStatus">--</div>
+          </div>
+          <div style="background:#F0FDF4;border:1px solid #BBF7D0;border-radius:12px;padding:12px">
+            <div style="font-size:11px;color:#15803D;font-weight:700;text-transform:uppercase">Owner Collected Revenue</div>
+            <div style="font-size:16px;font-weight:900;color:#15803D;margin-top:4px" id="gwCollectedRevenue">₹0</div>
+          </div>
+        </div>
+      </div>
+
       <!-- Plan Cards Showcase -->
       <div class="tier-cards-grid">
         <!-- 1. BASIC -->
@@ -650,9 +698,9 @@
               <span class="plan-badge plan-basic"><i class="fas fa-layer-group"></i> Starter</span>
             </div>
             <div style="font-size:32px;font-weight:900;color:#0F172A;margin-bottom:4px">
-              ₹5,000<span style="font-size:14px;font-weight:600;color:#64748B">/month</span>
+              <span id="basicPriceDisplay">₹999</span><span style="font-size:14px;font-weight:600;color:#64748B">/month</span>
             </div>
-            <div style="font-size:12.5px;color:#64748B;margin-bottom:16px;font-weight:600">
+            <div style="font-size:12.5px;color:#64748B;margin-bottom:16px;font-weight:600" id="basicQuotaDisplay">
               <i class="fas fa-users text-slate-400" style="margin-right:4px"></i> Up to 500 enrolled students
             </div>
             <div style="border-top:1px solid #F1F5F9;padding-top:14px">
@@ -679,9 +727,9 @@
               <span style="font-size:11px;font-weight:800;background:rgba(255,255,255,0.2);padding:2px 8px;border-radius:6px;color:#FFF">Scale</span>
             </div>
             <div style="font-size:32px;font-weight:900;color:white;margin-bottom:4px">
-              ₹15,000<span style="font-size:14px;font-weight:600;color:#C7D2FE">/month</span>
+              <span id="proPriceDisplay">₹2,999</span><span style="font-size:14px;font-weight:600;color:#C7D2FE">/month</span>
             </div>
-            <div style="font-size:12.5px;color:#C7D2FE;margin-bottom:16px;font-weight:600">
+            <div style="font-size:12.5px;color:#C7D2FE;margin-bottom:16px;font-weight:600" id="proQuotaDisplay">
               <i class="fas fa-users text-indigo-300" style="margin-right:4px"></i> Up to 2,000 enrolled students
             </div>
             <div style="border-top:1px solid rgba(255,255,255,0.2);padding-top:14px">
@@ -708,9 +756,9 @@
               <span class="plan-badge plan-enterprise"><i class="fas fa-crown"></i> Flagship</span>
             </div>
             <div style="font-size:32px;font-weight:900;color:white;margin-bottom:4px">
-              ₹40,000<span style="font-size:14px;font-weight:600;color:#94A3B8">/month</span>
+              <span id="enterprisePriceDisplay">₹7,999</span><span style="font-size:14px;font-weight:600;color:#94A3B8">/month</span>
             </div>
-            <div style="font-size:12.5px;color:#94A3B8;margin-bottom:16px;font-weight:600">
+            <div style="font-size:12.5px;color:#94A3B8;margin-bottom:16px;font-weight:600" id="enterpriseQuotaDisplay">
               <i class="fas fa-infinity text-amber-400" style="margin-right:4px"></i> Unlimited enrolled students & campuses
             </div>
             <div style="border-top:1px solid #334155;padding-top:14px">
@@ -850,6 +898,62 @@
           </table>
         </div>
       </div>
+
+      <!-- Owner Subscription Payments Ledger -->
+      <div class="pln-table-card mb-6" style="margin-top:24px">
+        <div class="card-header" style="padding:16px 22px;border-bottom:1px solid #F1F5F9;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px">
+          <div>
+            <div class="card-title" style="font-weight:800;color:#0F172A"><i class="fas fa-receipt" style="color:#059669;margin-right:8px"></i>Owner Razorpay Subscription Payments</div>
+            <div style="font-size:12px;color:#64748B;margin-top:2px">Live subscription transactions settled into Super Admin's Razorpay account (College Admins & Individual Users)</div>
+          </div>
+          <span class="badge badge-success" id="ownerPaymentsSummaryBadge">0 captured</span>
+        </div>
+        <div class="pln-table-wrap">
+          <table class="pln-table">
+            <thead>
+              <tr>
+                <th>Date</th>
+                <th>Buyer / Account</th>
+                <th>Plan & Cycle</th>
+                <th>Amount</th>
+                <th>Razorpay ID</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody id="ownerPaymentsTableBody">
+              <tr><td colspan="6" style="text-align:center;padding:30px;color:#94A3B8">Loading owner payments...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Active & Historical Subscriptions Ledger -->
+      <div class="pln-table-card" style="margin-top:24px">
+        <div class="card-header" style="padding:16px 22px;border-bottom:1px solid #F1F5F9;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px">
+          <div>
+            <div class="card-title" style="font-weight:800;color:#0F172A"><i class="fas fa-layer-group" style="color:#4F46E5;margin-right:8px"></i>All Platform Subscriptions</div>
+            <div style="font-size:12px;color:#64748B;margin-top:2px">Manage college & user subscriptions — extend, activate, or cancel</div>
+          </div>
+          <span class="badge badge-info" id="allSubsSummaryBadge">0 subscriptions</span>
+        </div>
+        <div class="pln-table-wrap">
+          <table class="pln-table">
+            <thead>
+              <tr>
+                <th>Subscriber</th>
+                <th>Tier & Cycle</th>
+                <th>Period</th>
+                <th>Amount</th>
+                <th>Status</th>
+                <th style="text-align:right">Manage</th>
+              </tr>
+            </thead>
+            <tbody id="allSubscriptionsTableBody">
+              <tr><td colspan="6" style="text-align:center;padding:30px;color:#94A3B8">Loading subscriptions...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
     </div>
   </div>
 </div>
@@ -962,6 +1066,86 @@
     <div class="modal-footer" style="background:#F8FAFC;border-top:1px solid #E2E8F0;padding:16px 24px">
       <button class="btn btn-secondary" onclick="closeBulkAssignModal()">Cancel</button>
       <button class="btn btn-primary" onclick="bulkAssignPlan()"><i class="fas fa-save"></i> Apply to All Selected</button>
+    </div>
+  </div>
+</div>
+
+<!-- OWNER RAZORPAY CONFIG MODAL -->
+<div class="modal-backdrop" id="ownerGatewayModal">
+  <div class="modal modal-lg" style="max-width:560px;border-radius:20px;overflow:hidden">
+    <div class="modal-header" style="background:#F8FAFC;border-bottom:1px solid #E2E8F0;padding:18px 24px">
+      <div class="modal-title" style="display:flex;align-items:center;gap:10px;font-weight:800;color:#0F172A">
+        <div style="width:34px;height:34px;border-radius:10px;background:#ECFDF5;color:#059669;display:flex;align-items:center;justify-content:center;font-size:15px">
+          <i class="fas fa-wallet"></i>
+        </div>
+        Configure Owner Razorpay (Subscriptions)
+      </div>
+      <button class="modal-close" onclick="closeModal('ownerGatewayModal')"><i class="fas fa-times"></i></button>
+    </div>
+    <div class="modal-body" style="padding:22px 24px">
+      <div style="background:#ECFDF5;border:1px solid #A7F3D0;border-radius:12px;padding:12px 14px;font-size:12.5px;color:#065F46;margin-bottom:16px">
+        <i class="fas fa-shield-alt" style="margin-right:6px"></i>
+        All subscription purchases by colleges or individual users will route directly to these Razorpay credentials. Secrets are AES-256-GCM encrypted before storage.
+      </div>
+      <div class="form-grid-2">
+        <div class="form-group">
+          <label class="form-label">Account Label</label>
+          <input class="form-control" type="text" id="gwInputAccountLabel" placeholder="Vishva ERP Owner Account">
+        </div>
+        <div class="form-group">
+          <label class="form-label">Owner Name</label>
+          <input class="form-control" type="text" id="gwInputOwnerName" placeholder="Platform Owner">
+        </div>
+      </div>
+      <div class="form-grid-2">
+        <div class="form-group">
+          <label class="form-label">Owner Email</label>
+          <input class="form-control" type="email" id="gwInputOwnerEmail" placeholder="owner@vishvaerp.com">
+        </div>
+        <div class="form-group">
+          <label class="form-label">Mode</label>
+          <select class="form-control" id="gwInputMode">
+            <option value="test">Test Mode (rzp_test_)</option>
+            <option value="live">Live Production (rzp_live_)</option>
+          </select>
+        </div>
+      </div>
+      <div class="form-group">
+        <label class="form-label">Razorpay Key ID *</label>
+        <input class="form-control" type="text" id="gwInputKeyId" placeholder="rzp_test_... or rzp_live_...">
+      </div>
+      <div class="form-group">
+        <label class="form-label">Razorpay Key Secret *</label>
+        <input class="form-control" type="password" id="gwInputKeySecret" placeholder="Enter Key Secret (leave blank to keep existing)">
+      </div>
+      <div class="form-group">
+        <label class="form-label">Webhook Secret (Optional)</label>
+        <input class="form-control" type="password" id="gwInputWebhookSecret" placeholder="Webhook signing secret">
+      </div>
+    </div>
+    <div class="modal-footer" style="background:#F8FAFC;border-top:1px solid #E2E8F0;padding:16px 24px">
+      <button class="btn btn-secondary" onclick="closeModal('ownerGatewayModal')">Cancel</button>
+      <button class="btn btn-primary" onclick="saveOwnerGateway()"><i class="fas fa-save"></i> Save Owner Razorpay</button>
+    </div>
+  </div>
+</div>
+
+<!-- EDIT SUBSCRIPTION PRICING MODAL -->
+<div class="modal-backdrop" id="editPricingModal">
+  <div class="modal modal-lg" style="max-width:640px;border-radius:20px;overflow:hidden">
+    <div class="modal-header" style="background:#F8FAFC;border-bottom:1px solid #E2E8F0;padding:18px 24px">
+      <div class="modal-title" style="display:flex;align-items:center;gap:10px;font-weight:800;color:#0F172A">
+        <div style="width:34px;height:34px;border-radius:10px;background:#EEF2FF;color:#4F46E5;display:flex;align-items:center;justify-content:center;font-size:15px">
+          <i class="fas fa-sliders-h"></i>
+        </div>
+        Manage Subscription Plans & Pricing
+      </div>
+      <button class="modal-close" onclick="closeModal('editPricingModal')"><i class="fas fa-times"></i></button>
+    </div>
+    <div class="modal-body" style="padding:22px 24px;max-height:70vh;overflow-y:auto" id="editPricingModalBody"></div>
+    <div class="modal-footer" style="background:#F8FAFC;border-top:1px solid #E2E8F0;padding:16px 24px">
+      <button class="btn btn-secondary" onclick="closeModal('editPricingModal')">Cancel</button>
+      <button class="btn btn-primary" onclick="savePlanPricing()"><i class="fas fa-save"></i> Save Pricing</button>
     </div>
   </div>
 </div>

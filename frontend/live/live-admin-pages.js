@@ -2927,8 +2927,13 @@
   }
 
   async function initSuperAdminPlansPage() {
-    const planCosts = { basic: 5000, pro: 15000, enterprise: 40000 };
-    const planQuotas = { basic: 'Up to 500 Students', pro: 'Up to 2,000 Students', enterprise: 'Unlimited Students' };
+    let planCosts = { basic: 999, pro: 2999, enterprise: 7999 };
+    let planQuotas = { basic: 'Up to 500 Students', pro: 'Up to 2,000 Students', enterprise: 'Unlimited Students' };
+    let configuredPlans = [];
+    let ownerGateway = null;
+    let ownerPayments = [];
+    let ownerPaymentsSummary = { totalCollected: 0, capturedCount: 0, monthCollected: 0, monthCount: 0 };
+    let allSubscriptions = [];
     let colleges = [];
     let bulkSelectedColleges = [];
     let activeDrawerCollegeId = null;
@@ -3153,16 +3158,353 @@
       }
     }
 
+    function applyDynamicPlanCatalog(plans = []) {
+      configuredPlans = Array.isArray(plans) ? plans : [];
+      configuredPlans.forEach((p) => {
+        const k = String(p.id || '').toLowerCase();
+        if (!k) return;
+        const mPrice = Number(p.monthlyPrice ?? p.pricing?.monthly ?? planCosts[k] ?? 999);
+        planCosts[k] = mPrice;
+        planQuotas[k] = p.studentLimit < 0
+          ? 'Unlimited Students'
+          : `Up to ${Number(p.studentLimit || 500).toLocaleString('en-IN')} Students`;
+      });
+
+      const fmtPrice = (n) => `₹${Number(n || 0).toLocaleString('en-IN')}`;
+      setText('basicPriceDisplay', fmtPrice(planCosts.basic));
+      setText('proPriceDisplay', fmtPrice(planCosts.pro));
+      setText('enterprisePriceDisplay', fmtPrice(planCosts.enterprise));
+      setText('basicQuotaDisplay', planQuotas.basic);
+      setText('proQuotaDisplay', planQuotas.pro);
+      setText('enterpriseQuotaDisplay', planQuotas.enterprise);
+
+      ['newPlanSelect', 'bulkPlanSelect'].forEach((selectId) => {
+        const sel = byId(selectId);
+        if (!sel) return;
+        const prev = sel.value || 'basic';
+        sel.innerHTML = [
+          `<option value="basic">Basic — ${fmtPrice(planCosts.basic)}/month</option>`,
+          `<option value="pro">Pro — ${fmtPrice(planCosts.pro)}/month</option>`,
+          `<option value="enterprise">Enterprise — ${fmtPrice(planCosts.enterprise)}/month</option>`,
+        ].join('');
+        sel.value = prev;
+      });
+    }
+
+    function renderOwnerGatewayCard() {
+      const gw = ownerGateway || { configured: false, enabled: false, status: 'not_configured', mode: 'test' };
+      const isOnline = Boolean(gw.configured && gw.enabled !== false);
+      const isPaused = Boolean(gw.configured && gw.enabled === false);
+      const sourceLabel = gw.source === 'superadmin_db'
+        ? 'Super Admin DB'
+        : gw.source === 'env'
+          ? 'Environment Fallback'
+          : 'Not Saved';
+
+      const heroText = byId('ownerGatewayHeroText');
+      const heroDot = byId('ownerGatewayHeroDot');
+      if (heroText) {
+        heroText.textContent = isOnline
+          ? `Owner Razorpay Online (${String(gw.mode || 'test').toUpperCase()} · ${gw.accountLabel || 'Owner'})`
+          : isPaused
+            ? 'Owner Razorpay Paused by Super Admin'
+            : 'Owner Razorpay Not Configured (Add Keys)';
+      }
+      if (heroDot) {
+        heroDot.style.background = isOnline ? '#10B981' : isPaused ? '#F59E0B' : '#EF4444';
+      }
+
+      const badge = byId('ownerGatewayBadge');
+      if (badge) {
+        badge.className = `badge ${isOnline ? 'badge-success' : isPaused ? 'badge-warning' : 'badge-danger'}`;
+        badge.textContent = isOnline
+          ? `ACTIVE (${String(gw.mode || 'test').toUpperCase()} · ${sourceLabel})`
+          : isPaused
+            ? 'PAUSED'
+            : 'NOT CONFIGURED';
+      }
+
+      setText('gwAccountLabel', `${gw.accountLabel || 'Vishva ERP Owner Account'}${gw.ownerName ? ` · ${gw.ownerName}` : ''}`);
+      setText('gwKeyId', gw.keyId || 'Add Razorpay Key ID to receive subscription revenue');
+      setText('gwSecretStatus', gw.configured
+        ? `${gw.keySecretMasked || '****'} · Webhook: ${gw.webhookConfigured ? 'Set' : 'Not set'}`
+        : 'Not configured');
+      setText('gwCollectedRevenue', formatMoney(ownerPaymentsSummary.totalCollected || 0));
+
+      const toggleBtn = byId('toggleOwnerGatewayBtn');
+      if (toggleBtn) {
+        toggleBtn.innerHTML = gw.enabled !== false
+          ? '<i class="fas fa-pause"></i> Pause'
+          : '<i class="fas fa-play"></i> Enable';
+      }
+    }
+
+    function renderOwnerPaymentsTable() {
+      const tbody = byId('ownerPaymentsTableBody');
+      if (!tbody) return;
+      setText('ownerPaymentsSummaryBadge', `${ownerPaymentsSummary.capturedCount || 0} captured · ${formatMoney(ownerPaymentsSummary.totalCollected || 0)}`);
+
+      if (!ownerPayments.length) {
+        tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;padding:30px;color:#94A3B8">No subscription payments received into Owner Razorpay yet.</td></tr>';
+        return;
+      }
+
+      tbody.innerHTML = ownerPayments.map((p) => {
+        const badgeCls = p.status === 'captured' ? 'badge-success' : p.status === 'failed' ? 'badge-danger' : 'badge-warning';
+        const buyerTarget = p.collegeName ? `${escapeHTML(p.collegeName)} (${escapeHTML(p.buyerName)})` : `${escapeHTML(p.buyerName)} (Individual User)`;
+        return `
+          <tr>
+            <td style="font-size:12px;color:#64748B">${p.createdAt ? formatDate(p.createdAt) : '—'}</td>
+            <td>
+              <div style="font-weight:700;color:#0F172A;font-size:13px">${buyerTarget}</div>
+              <div style="font-size:11px;color:#64748B">${escapeHTML(p.buyerEmail || '')} ${p.buyerRole ? `· ${escapeHTML(p.buyerRole)}` : ''}</div>
+            </td>
+            <td>${renderPlanBadge(p.plan)} <span style="font-size:11px;color:#64748B;margin-left:4px;text-transform:capitalize">${escapeHTML(p.billingCycle || 'monthly')}</span></td>
+            <td style="font-weight:800;color:#0F172A">${formatMoney(p.amount || 0)}</td>
+            <td><code style="font-size:11px;background:#F1F5F9;padding:3px 7px;border-radius:6px">${escapeHTML(p.razorpayPaymentId || p.razorpayOrderId || p.receiptNo || '—')}</code></td>
+            <td><span class="badge ${badgeCls}">${escapeHTML(String(p.status || 'created').toUpperCase())}</span></td>
+          </tr>
+        `;
+      }).join('');
+    }
+
+    function renderAllSubscriptionsTable() {
+      const tbody = byId('allSubscriptionsTableBody');
+      if (!tbody) return;
+      setText('allSubsSummaryBadge', `${allSubscriptions.length} subscription record(s)`);
+
+      if (!allSubscriptions.length) {
+        tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;padding:30px;color:#94A3B8">No subscription records found.</td></tr>';
+        return;
+      }
+
+      tbody.innerHTML = allSubscriptions.map((sub) => {
+        const subscriberName = sub.collegeId?.name || sub.buyerName || sub.userId?.name || 'Subscriber';
+        const subscriberEmail = sub.collegeId?.code || sub.buyerEmail || sub.userId?.email || '';
+        const isActive = sub.status === 'active';
+        const badgeCls = isActive ? 'badge-success' : sub.status === 'cancelled' || sub.status === 'failed' ? 'badge-danger' : 'badge-warning';
+        return `
+          <tr>
+            <td>
+              <div style="font-weight:700;color:#0F172A;font-size:13px">${escapeHTML(subscriberName)}</div>
+              <div style="font-size:11px;color:#64748B">${escapeHTML(subscriberEmail)}</div>
+            </td>
+            <td>${renderPlanBadge(sub.plan)} <span style="font-size:11px;color:#64748B;margin-left:4px;text-transform:capitalize">${escapeHTML(sub.billingCycle || 'monthly')}</span></td>
+            <td style="font-size:12px;color:#475569">${sub.startDate ? formatDate(sub.startDate) : '—'} → ${sub.endDate ? formatDate(sub.endDate) : '—'}</td>
+            <td style="font-weight:800;color:#0F172A">${formatMoney(sub.amount || 0)}</td>
+            <td><span class="badge ${badgeCls}">${escapeHTML(String(sub.status || 'created').toUpperCase())}</span></td>
+            <td style="text-align:right">
+              <div style="display:inline-flex;gap:6px">
+                <button class="btn btn-xs btn-secondary" onclick="extendSubscriptionMonths('${sub._id}', 1)" title="Extend by 1 month">+1M</button>
+                <button class="btn btn-xs ${isActive ? 'btn-danger' : 'btn-primary'}" onclick="toggleSubscriptionRow('${sub._id}', '${isActive ? 'cancelled' : 'active'}')">
+                  ${isActive ? 'Cancel' : 'Activate'}
+                </button>
+              </div>
+            </td>
+          </tr>
+        `;
+      }).join('');
+    }
+
     async function loadPlans() {
       try {
-        const res = await window.api.request('/super-admin/colleges?limit=250', { silent: true });
-        colleges = res.colleges || [];
+        const [colRes, gwRes, plansRes, subsRes, payRes] = await Promise.all([
+          window.api.request('/super-admin/colleges?limit=250', { silent: true }),
+          window.api.request('/super-admin/subscription-gateway', { silent: true }).catch(() => ({ gateway: null })),
+          window.api.request('/super-admin/subscription-plans', { silent: true }).catch(() => ({ plans: [] })),
+          window.api.request('/super-admin/subscriptions?limit=40', { silent: true }).catch(() => ({ subscriptions: [] })),
+          window.api.request('/super-admin/subscriptions/payments?limit=40', { silent: true }).catch(() => ({ payments: [], summary: {} })),
+        ]);
+        colleges = colRes.colleges || [];
+        ownerGateway = gwRes?.gateway || subsRes?.gateway || null;
+        ownerPayments = payRes?.payments || [];
+        ownerPaymentsSummary = payRes?.summary || ownerPaymentsSummary;
+        allSubscriptions = subsRes?.subscriptions || [];
+        applyDynamicPlanCatalog(plansRes?.plans || subsRes?.plans || []);
+        renderOwnerGatewayCard();
         updateTelemetry();
         renderTable();
+        renderOwnerPaymentsTable();
+        renderAllSubscriptionsTable();
       } catch (err) {
         console.error('Failed to load plan subscriptions:', err);
       }
     }
+
+    window.openOwnerGatewayModal = function openOwnerGatewayModal() {
+      const gw = ownerGateway || {};
+      if (byId('gwInputAccountLabel')) byId('gwInputAccountLabel').value = gw.accountLabel || 'Vishva ERP Owner Account';
+      if (byId('gwInputOwnerName')) byId('gwInputOwnerName').value = gw.ownerName || 'Platform Owner';
+      if (byId('gwInputOwnerEmail')) byId('gwInputOwnerEmail').value = gw.ownerEmail || '';
+      if (byId('gwInputMode')) byId('gwInputMode').value = gw.mode === 'live' ? 'live' : 'test';
+      if (byId('gwInputKeyId')) byId('gwInputKeyId').value = gw.keyId || '';
+      if (byId('gwInputKeySecret')) byId('gwInputKeySecret').value = '';
+      if (byId('gwInputWebhookSecret')) byId('gwInputWebhookSecret').value = '';
+      window.openModal?.('ownerGatewayModal');
+    };
+
+    window.saveOwnerGateway = async function saveOwnerGateway() {
+      const keyId = byId('gwInputKeyId')?.value.trim() || '';
+      const keySecret = byId('gwInputKeySecret')?.value.trim() || '';
+      const webhookSecret = byId('gwInputWebhookSecret')?.value.trim();
+      const accountLabel = byId('gwInputAccountLabel')?.value.trim() || 'Vishva ERP Owner Account';
+      const ownerName = byId('gwInputOwnerName')?.value.trim() || 'Platform Owner';
+      const ownerEmail = byId('gwInputOwnerEmail')?.value.trim() || '';
+      const mode = byId('gwInputMode')?.value || 'test';
+
+      if (!keyId.startsWith('rzp_')) {
+        window.showToast?.('Enter a valid Razorpay Key ID (rzp_test_... or rzp_live_...)', 'error');
+        return;
+      }
+      try {
+        const body = { keyId, accountLabel, ownerName, ownerEmail, mode };
+        if (keySecret) body.keySecret = keySecret;
+        if (webhookSecret !== undefined && webhookSecret !== '') body.webhookSecret = webhookSecret;
+        await window.api.request('/super-admin/subscription-gateway', {
+          method: 'POST',
+          body: JSON.stringify(body),
+        });
+        window.closeModal?.('ownerGatewayModal');
+        window.showToast?.('Owner Razorpay account saved for subscriptions!', 'success');
+        await loadPlans();
+      } catch (err) {
+        window.showToast?.(err.message || 'Failed to save Owner Razorpay configuration', 'error');
+      }
+    };
+
+    window.verifyOwnerGateway = async function verifyOwnerGateway() {
+      try {
+        const res = await window.api.request('/super-admin/subscription-gateway/verify', { method: 'POST', body: '{}' });
+        window.showToast?.(res?.message || 'Owner Razorpay connection verified!', 'success');
+        await loadPlans();
+      } catch (err) {
+        window.showToast?.(err.message || 'Verification failed', 'error');
+      }
+    };
+
+    window.toggleOwnerGateway = async function toggleOwnerGateway() {
+      const nextEnabled = !(ownerGateway && ownerGateway.enabled !== false);
+      try {
+        const res = await window.api.request('/super-admin/subscription-gateway/toggle', {
+          method: 'POST',
+          body: JSON.stringify({ enabled: nextEnabled }),
+        });
+        window.showToast?.(res?.message || (nextEnabled ? 'Gateway enabled' : 'Gateway paused'), 'success');
+        await loadPlans();
+      } catch (err) {
+        window.showToast?.(err.message || 'Failed to toggle gateway', 'error');
+      }
+    };
+
+    window.removeOwnerGateway = async function removeOwnerGateway() {
+      if (!window.confirm('Remove Owner Razorpay credentials stored in the database?')) return;
+      try {
+        await window.api.request('/super-admin/subscription-gateway', { method: 'DELETE' });
+        window.showToast?.('Owner Razorpay DB credentials removed', 'info');
+        await loadPlans();
+      } catch (err) {
+        window.showToast?.(err.message || 'Failed to remove credentials', 'error');
+      }
+    };
+
+    window.openEditPricingModal = function openEditPricingModal() {
+      const body = byId('editPricingModalBody');
+      if (!body) return;
+      const list = configuredPlans.length ? configuredPlans : [
+        { id: 'basic', name: 'Basic', monthlyPrice: planCosts.basic, quarterlyPrice: planCosts.basic * 3, halfYearlyPrice: planCosts.basic * 6, yearlyPrice: planCosts.basic * 10, studentLimit: 500, active: true },
+        { id: 'pro', name: 'Professional', monthlyPrice: planCosts.pro, quarterlyPrice: planCosts.pro * 3, halfYearlyPrice: planCosts.pro * 6, yearlyPrice: planCosts.pro * 10, studentLimit: 2000, active: true },
+        { id: 'enterprise', name: 'Enterprise', monthlyPrice: planCosts.enterprise, quarterlyPrice: planCosts.enterprise * 3, halfYearlyPrice: planCosts.enterprise * 6, yearlyPrice: planCosts.enterprise * 10, studentLimit: -1, active: true },
+      ];
+
+      body.innerHTML = list.map((p) => `
+        <div style="border:1px solid #E2E8F0;border-radius:14px;padding:16px;margin-bottom:14px;background:#F8FAFC" data-plan-edit="${escapeHTML(p.id)}">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
+            <strong style="font-size:15px;color:#0F172A">${escapeHTML(p.name)} (${escapeHTML(p.id.toUpperCase())})</strong>
+            <label style="font-size:12px;font-weight:700;display:flex;align-items:center;gap:6px">
+              <input type="checkbox" id="planActive_${escapeHTML(p.id)}" ${p.active !== false ? 'checked' : ''}> Active
+            </label>
+          </div>
+          <div class="form-grid-2">
+            <div class="form-group">
+              <label class="form-label">Monthly (₹)</label>
+              <input class="form-control" type="number" min="0" id="planMonthly_${escapeHTML(p.id)}" value="${Number(p.monthlyPrice ?? p.pricing?.monthly ?? 0)}">
+            </div>
+            <div class="form-group">
+              <label class="form-label">Quarterly (₹)</label>
+              <input class="form-control" type="number" min="0" id="planQuarterly_${escapeHTML(p.id)}" value="${Number(p.quarterlyPrice ?? p.pricing?.quarterly ?? 0)}">
+            </div>
+            <div class="form-group">
+              <label class="form-label">6 Months (₹)</label>
+              <input class="form-control" type="number" min="0" id="planHalfYearly_${escapeHTML(p.id)}" value="${Number(p.halfYearlyPrice ?? p.pricing?.halfyearly ?? 0)}">
+            </div>
+            <div class="form-group">
+              <label class="form-label">Yearly (₹)</label>
+              <input class="form-control" type="number" min="0" id="planYearly_${escapeHTML(p.id)}" value="${Number(p.yearlyPrice ?? p.pricing?.yearly ?? 0)}">
+            </div>
+          </div>
+          <div class="form-group" style="margin-bottom:0">
+            <label class="form-label">Student Limit (-1 for unlimited)</label>
+            <input class="form-control" type="number" id="planLimit_${escapeHTML(p.id)}" value="${Number(p.studentLimit ?? 500)}">
+          </div>
+        </div>
+      `).join('');
+
+      window.openModal?.('editPricingModal');
+    };
+
+    window.savePlanPricing = async function savePlanPricing() {
+      try {
+        const ids = ['basic', 'pro', 'enterprise'];
+        const payload = ids.map((id) => {
+          const existing = configuredPlans.find((x) => x.id === id) || { id, name: id.toUpperCase() };
+          return {
+            ...existing,
+            id,
+            monthlyPrice: Number(byId(`planMonthly_${id}`)?.value || 0),
+            quarterlyPrice: Number(byId(`planQuarterly_${id}`)?.value || 0),
+            halfYearlyPrice: Number(byId(`planHalfYearly_${id}`)?.value || 0),
+            yearlyPrice: Number(byId(`planYearly_${id}`)?.value || 0),
+            studentLimit: Number(byId(`planLimit_${id}`)?.value ?? -1),
+            active: Boolean(byId(`planActive_${id}`)?.checked),
+          };
+        });
+        await window.api.request('/super-admin/subscription-plans', {
+          method: 'PUT',
+          body: JSON.stringify({ plans: payload }),
+        });
+        window.closeModal?.('editPricingModal');
+        window.showToast?.('Subscription pricing saved cleanly!', 'success');
+        await loadPlans();
+      } catch (err) {
+        window.showToast?.(err.message || 'Failed to save pricing', 'error');
+      }
+    };
+
+    window.extendSubscriptionMonths = async function extendSubscriptionMonths(subId, extendMonths) {
+      try {
+        await window.api.request(`/super-admin/subscriptions/${subId}/status`, {
+          method: 'PATCH',
+          body: JSON.stringify({ extendMonths }),
+        });
+        window.showToast?.(`Extended subscription by ${extendMonths} month(s)`, 'success');
+        await loadPlans();
+      } catch (err) {
+        window.showToast?.(err.message || 'Failed to extend subscription', 'error');
+      }
+    };
+
+    window.toggleSubscriptionRow = async function toggleSubscriptionRow(subId, status) {
+      try {
+        await window.api.request(`/super-admin/subscriptions/${subId}/status`, {
+          method: 'PATCH',
+          body: JSON.stringify({ status }),
+        });
+        window.showToast?.(`Subscription marked as ${status}`, 'success');
+        await loadPlans();
+      } catch (err) {
+        window.showToast?.(err.message || 'Failed to update subscription', 'error');
+      }
+    };
 
     // Slide-Over Drawer
     window.openPlanDrawer = function openPlanDrawer(id) {
@@ -3501,6 +3843,7 @@
     });
 
     window.__erpAdminPageRefresh = loadPlans;
+    ensureRealtime().catch(() => {});
     await loadPlans();
   }
 
