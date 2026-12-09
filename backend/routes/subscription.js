@@ -1,8 +1,8 @@
 const express = require('express');
 const { protect } = require('../middleware/auth');
-const { authorize, sameCollege } = require('../middleware/rbac');
 const {
   getPlans,
+  getGatewayStatus,
   createOrder,
   verifyPayment,
   getSubscriptionPaymentStatus,
@@ -10,23 +10,26 @@ const {
   getPaymentHistory,
   getSubscriptionStatus,
   getSubscriptionReceipt,
+  cancelOwnSubscription,
 } = require('../controllers/subscriptionController');
 
 const router = express.Router();
 
-// Public endpoint - plans visible to everyone
+// Public endpoints - active plans & safe owner gateway availability
 router.get('/plans', getPlans);
+router.get('/gateway-status', getGatewayStatus);
 
-// Protected endpoints
+// Protected endpoints - open to any authenticated college admin or user.
+// Tenant/user ownership isolation is enforced inside resolveSubscriptionTarget().
 router.use(protect);
-router.use(sameCollege);
 
-router.post('/create-order', authorize('collegeAdmin', 'superadmin'), createOrder);
-router.post('/verify', authorize('collegeAdmin', 'superadmin'), verifyPayment);
-router.get('/status/:subscriptionId', authorize('collegeAdmin', 'superadmin'), getSubscriptionPaymentStatus);
-router.get('/current', authorize('collegeAdmin', 'superadmin'), getSubscription);
-router.get('/status', authorize('collegeAdmin', 'superadmin'), getSubscriptionStatus);
-router.get('/payments', authorize('collegeAdmin', 'superadmin'), getPaymentHistory);
-router.get('/receipts/:paymentId', authorize('collegeAdmin', 'superadmin'), getSubscriptionReceipt);
+router.post('/create-order', createOrder);
+router.post('/verify', verifyPayment);
+router.get('/status/:subscriptionId', getSubscriptionPaymentStatus);
+router.get('/current', getSubscription);
+router.get('/status', getSubscriptionStatus);
+router.get('/payments', getPaymentHistory);
+router.get('/receipts/:paymentId', getSubscriptionReceipt);
+router.post('/cancel', cancelOwnSubscription);
 
 module.exports = router;

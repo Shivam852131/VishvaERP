@@ -13,7 +13,7 @@ const {
 } = require('../models/PaymentUnified');
 const { emitDataChange } = require('../utils/realtime');
 const {
-  verifyRazorpayWebhookSignature,
+  verifyPlatformWebhookSignature,
   verifyCollegeWebhookSignature,
 } = require('../services/razorpayService');
 const { claimPayment } = require('../services/payment/claimPayment');
@@ -156,10 +156,12 @@ async function reconcileCapturedSubscription(req, payment, entity, webhookEvent)
     }
     await subscription.save();
 
-    await College.findByIdAndUpdate(subscription.collegeId, {
-      plan: subscription.plan,
-      planExpiry: endDate,
-    });
+    if (subscription.collegeId) {
+      await College.findByIdAndUpdate(subscription.collegeId, {
+        plan: subscription.plan,
+        planExpiry: endDate,
+      }, { runValidators: false });
+    }
   }
 
   payment.razorpayPaymentId = entity.id;
@@ -176,8 +178,9 @@ async function reconcileCapturedSubscription(req, payment, entity, webhookEvent)
   await payment.save();
 
   emitDataChange(req, {
-    collegeId: String(payment.collegeId),
-    roles: ['superadmin', 'collegeAdmin'],
+    collegeId: payment.collegeId ? String(payment.collegeId) : undefined,
+    userIds: payment.userId ? [String(payment.userId)] : [],
+    roles: ['superadmin', 'super_admin', 'collegeAdmin', 'college_admin'],
     resource: 'subscriptions',
     action: 'activated',
   });
@@ -366,15 +369,20 @@ const handleRazorpayWebhook = async (req, res, next) => {
     const event = payload.event || 'unknown';
     const paymentEntity = getPaymentEntity(payload);
     const refundEntity = getRefundEntity(payload);
-    const collegeIdNote = paymentEntity?.notes?.collegeId || refundEntity?.notes?.collegeId || null;
+    const eventNotes = paymentEntity?.notes || refundEntity?.notes || {};
+    const collegeIdNote = eventNotes?.collegeId || null;
     const resolvedCollegeId = oid(collegeIdNote) || collegeIdNote;
+    const isOwnerSubscriptionEvent =
+      eventNotes?.ownerGateway === 'true'
+      || eventNotes?.purpose === 'erp_subscription'
+      || eventNotes?.type === 'subscription';
 
     let signatureValid = false;
-    if (collegeIdNote) {
-      // Fail-closed: college events MUST verify against that specific college's webhook secret
-      signatureValid = await verifyCollegeWebhookSignature(rawBody, signature, resolvedCollegeId);
+    if (isOwnerSubscriptionEvent || !collegeIdNote) {
+      signatureValid = await verifyPlatformWebhookSignature(rawBody, signature);
     } else {
-      signatureValid = verifyRazorpayWebhookSignature(rawBody, signature);
+      // Fail-closed: college fee/exam events MUST verify against that specific college's webhook secret
+      signatureValid = await verifyCollegeWebhookSignature(rawBody, signature, resolvedCollegeId);
     }
 
     if (!signatureValid) {

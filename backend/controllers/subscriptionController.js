@@ -4,161 +4,23 @@ const Subscription = require('../models/Subscription');
 const Payment = require('../models/Payment');
 const College = require('../models/College');
 const { generateSubscriptionReceipt } = require('../services/pdfService');
-const { logAudit } = require('../services/auditService');
 const { emitDataChange } = require('../utils/realtime');
 const {
   confirmRazorpayPayment,
-  getRazorpay,
-  getRazorpayKeyId,
-  verifyRazorpaySignature,
+  getSafePlatformGatewayStatus,
 } = require('../services/razorpayService');
-
-const PLAN_DETAILS = {
-  basic: {
-    name: 'Basic',
-    price: { monthly: 999, quarterly: 2997, yearly: 11988 },
-    features: ['Up to 500 students', 'Core modules', 'Email support', '5 GB storage'],
-  },
-  pro: {
-    name: 'Pro',
-    price: { monthly: 2999, quarterly: 8997, yearly: 35988 },
-    features: ['Up to 2000 students', 'All modules', 'Priority support', '50 GB storage', 'Advanced analytics', 'API access'],
-  },
-  enterprise: {
-    name: 'Enterprise',
-    price: { monthly: 7999, quarterly: 23997, yearly: 95988 },
-    features: ['Unlimited students', 'All modules', 'Dedicated support', 'Unlimited storage', 'Custom integrations', 'White-label options', 'SLA guarantee'],
-  },
-};
-
-const CYCLE_MONTHS = { monthly: 1, quarterly: 3, yearly: 12 };
-
-function serializeSubscription(subscription) {
-  if (!subscription) return null;
-  return {
-    id: subscription._id,
-    plan: subscription.plan,
-    status: subscription.status,
-    startDate: subscription.startDate,
-    endDate: subscription.endDate,
-    billingCycle: subscription.billingCycle,
-    amount: subscription.amount,
-    isActive: typeof subscription.isActive === 'function' ? subscription.isActive() : Boolean(subscription.isActive),
-  };
-}
-
-async function markSubscriptionPaymentFailed(req, subscription, message, details) {
-  if (!subscription || subscription.status === 'active' || subscription.status === 'failed') return;
-
-  subscription.status = 'failed';
-  if (details?.razorpayPaymentId) {
-    subscription.razorpayPaymentId = details.razorpayPaymentId;
-  }
-  await subscription.save();
-
-  const existingPayment = await Payment.findOne({
-    collegeId: req.user.collegeId,
-    type: 'subscription',
-    razorpayOrderId: subscription.razorpayOrderId,
-  });
-
-  if (existingPayment) {
-    existingPayment.status = 'failed';
-    if (details?.razorpayPaymentId) {
-      existingPayment.razorpayPaymentId = details.razorpayPaymentId;
-    }
-    if (message) {
-      existingPayment.metadata = { ...(existingPayment.metadata || {}), failureReason: message };
-    }
-    await existingPayment.save();
-  }
-}
-
-async function activateSubscriptionPayment(req, subscription, payload) {
-  const now = new Date();
-  const months = CYCLE_MONTHS[subscription.billingCycle];
-  const endDate = new Date(now);
-  endDate.setMonth(endDate.getMonth() + months);
-
-  subscription.razorpayPaymentId = payload.razorpayPaymentId;
-  subscription.razorpaySignature = payload.razorpaySignature || subscription.razorpaySignature;
-  subscription.status = 'active';
-  subscription.startDate = subscription.startDate || now;
-  subscription.endDate = endDate;
-
-  const historyExists = subscription.paymentHistory.some(
-    (entry) => entry.razorpayPaymentId === payload.razorpayPaymentId
-  );
-  if (!historyExists) {
-    subscription.paymentHistory.push({
-      razorpayOrderId: subscription.razorpayOrderId,
-      razorpayPaymentId: payload.razorpayPaymentId,
-      amount: subscription.amount,
-      status: 'captured',
-      date: now,
-    });
-  }
-  await subscription.save();
-
-  const paymentDescription = `${PLAN_DETAILS[subscription.plan]?.name || subscription.plan} subscription (${subscription.billingCycle})`;
-  const payment = await Payment.findOneAndUpdate(
-    {
-      collegeId: req.user.collegeId,
-      type: 'subscription',
-      razorpayOrderId: subscription.razorpayOrderId,
-    },
-    {
-      $set: {
-        userId: req.user._id,
-        referenceId: subscription._id,
-        razorpayPaymentId: payload.razorpayPaymentId,
-        razorpaySignature: payload.razorpaySignature,
-        amount: subscription.amount,
-        currency: subscription.currency,
-        status: 'captured',
-        receiptNo: payload.receiptNo || `PAY-SUB-${Date.now()}`,
-        description: paymentDescription,
-        metadata: {
-          plan: subscription.plan,
-          billingCycle: subscription.billingCycle,
-          orderStatus: payload.orderStatus,
-          paymentStatus: payload.paymentStatus,
-          paymentMethod: payload.paymentMethod,
-          email: payload.email,
-          contact: payload.contact,
-        },
-      },
-      $setOnInsert: {
-        collegeId: req.user.collegeId,
-        userId: req.user._id,
-        type: 'subscription',
-      },
-    },
-    { new: true, upsert: true }
-  );
-
-  await College.findByIdAndUpdate(req.user.collegeId, {
-    plan: subscription.plan,
-    planExpiry: endDate,
-  });
-
-  logAudit(req, 'activate', 'subscription', {
-    resourceId: subscription._id,
-    description: `Activated ${subscription.plan} subscription`,
-    metadata: { plan: subscription.plan, endDate, paymentId: payload.razorpayPaymentId },
-  });
-
-  emitDataChange(req, {
-    collegeId: String(req.user.collegeId),
-    roles: ['superadmin', 'collegeAdmin'],
-    resource: 'subscriptions',
-    action: 'activated',
-  });
-
-  return { payment, subscription };
-}
+const {
+  getSubscriptionPlans,
+  resolveSubscriptionTarget,
+  serializeSubscription,
+  createSubscriptionOrderForUser,
+  activateSubscriptionRecord,
+  markSubscriptionPaymentFailed,
+  verifyAndActivateSubscriptionPurchase,
+} = require('../services/subscriptionService');
 
 async function getFallbackCollegeSubscription(collegeId) {
+  if (!collegeId) return null;
   const college = await College.findById(collegeId).select('plan planExpiry').lean();
   if (!college?.planExpiry || college.planExpiry <= new Date()) {
     return null;
@@ -166,162 +28,124 @@ async function getFallbackCollegeSubscription(collegeId) {
 
   return {
     id: null,
+    collegeId,
     plan: college.plan || 'basic',
     status: 'active',
     startDate: null,
     endDate: college.planExpiry,
     billingCycle: 'monthly',
     amount: 0,
+    ownerGateway: true,
     isActive: true,
   };
 }
 
-// @desc    Get available plans and pricing
+// @desc    Get available plans, pricing & safe Owner Razorpay availability
 const getPlans = asyncHandler(async (req, res) => {
-  const plans = Object.entries(PLAN_DETAILS).map(([key, plan]) => ({
-    id: key,
-    name: plan.name,
-    pricing: plan.price,
-    features: plan.features,
-  }));
-  res.json({ success: true, plans });
+  const [plans, gateway] = await Promise.all([
+    getSubscriptionPlans({ includeInactive: false }),
+    getSafePlatformGatewayStatus(),
+  ]);
+
+  res.json({
+    success: true,
+    plans,
+    ownerGateway: {
+      configured: gateway.configured,
+      enabled: gateway.enabled,
+      status: gateway.status,
+      mode: gateway.mode,
+      accountLabel: gateway.accountLabel,
+      ownerName: gateway.ownerName,
+    },
+  });
 });
 
-// @desc    Create Razorpay order for subscription
+// @desc    Public/authenticated Owner Subscription Razorpay status (never leaks secrets)
+const getGatewayStatus = asyncHandler(async (req, res) => {
+  const gateway = await getSafePlatformGatewayStatus();
+  res.json({
+    success: true,
+    gateway: {
+      configured: gateway.configured,
+      enabled: gateway.enabled,
+      status: gateway.status,
+      mode: gateway.mode,
+      accountLabel: gateway.accountLabel,
+      ownerName: gateway.ownerName,
+    },
+  });
+});
+
+// @desc    Create Razorpay order using Super Admin Owner Razorpay account
 const createOrder = asyncHandler(async (req, res) => {
-  const { plan, billingCycle } = req.body;
-
-  if (!plan || !PLAN_DETAILS[plan]) {
-    return res.status(400).json({ success: false, message: 'Invalid plan' });
-  }
-  if (!billingCycle || !CYCLE_MONTHS[billingCycle]) {
-    return res.status(400).json({ success: false, message: 'Invalid billing cycle' });
-  }
-
-  const planDetail = PLAN_DETAILS[plan];
-  const amount = planDetail.price[billingCycle];
-  const amountInPaise = Math.round(amount * 100);
-  const receipt = `sub_${Date.now()}_${String(req.user.collegeId).slice(-8)}`;
-
-  const razorpayInstance = getRazorpay();
-  const order = await razorpayInstance.orders.create({
-    amount: amountInPaise,
-    currency: 'INR',
-    receipt,
-    notes: { collegeId: String(req.user.collegeId), plan, billingCycle },
-  });
-
-  const subscription = await Subscription.create({
-    collegeId: req.user.collegeId,
-    plan,
-    amount,
+  const { plan, billingCycle = 'monthly', collegeId } = req.body || {};
+  const result = await createSubscriptionOrderForUser(req, {
+    planId: plan,
     billingCycle,
-    razorpayOrderId: order.id,
-    status: 'created',
-  });
-
-  await Payment.create({
-    collegeId: req.user.collegeId,
-    userId: req.user._id,
-    type: 'subscription',
-    referenceId: subscription._id,
-    razorpayOrderId: order.id,
-    amount,
-    currency: 'INR',
-    status: 'created',
-    description: `${planDetail.name} subscription (${billingCycle})`,
-    metadata: { plan, billingCycle },
-  });
-
-  logAudit(req, 'create', 'subscription', {
-    resourceId: subscription._id,
-    description: `Created ${plan} subscription order`,
-    metadata: { plan, billingCycle, amount, orderId: order.id },
+    collegeId,
   });
 
   res.status(201).json({
     success: true,
-    message: 'Order created',
+    message: 'Order created via Owner Razorpay account',
     order: {
-      id: order.id,
-      amount: amountInPaise,
+      id: result.order.id,
+      amount: result.amountInPaise,
       currency: 'INR',
     },
-    subscriptionId: subscription._id,
-    key: getRazorpayKeyId(),
+    orderId: result.order.id,
+    amount: result.amountInPaise,
+    amountInr: result.amount,
+    currency: 'INR',
+    subscriptionId: result.subscription._id,
+    plan: result.plan.id,
+    billingCycle: result.billingCycle,
+    key: result.config.keyId,
+    keyId: result.config.keyId,
+    mode: result.config.mode,
+    ownerAccount: {
+      label: result.config.accountLabel,
+      name: result.config.ownerName,
+    },
+    prefill: {
+      name: req.user?.name || '',
+      email: req.user?.email || '',
+      contact: req.user?.phone || '',
+    },
   });
 });
 
-// @desc    Verify payment and activate subscription
+// @desc    Verify payment against Owner Razorpay secret and activate subscription
 const verifyPayment = asyncHandler(async (req, res) => {
-  const { razorpayOrderId, razorpayPaymentId, razorpaySignature, subscriptionId } = req.body;
+  const body = req.body || {};
+  const razorpayOrderId = body.razorpayOrderId || body.razorpay_order_id;
+  const razorpayPaymentId = body.razorpayPaymentId || body.razorpay_payment_id;
+  const razorpaySignature = body.razorpaySignature || body.razorpay_signature;
 
-  if (!razorpayOrderId || !razorpayPaymentId || !razorpaySignature) {
-    return res.status(400).json({ success: false, message: 'Missing payment verification details' });
-  }
-
-  const isValid = verifyRazorpaySignature(razorpayOrderId, razorpayPaymentId, razorpaySignature);
-  if (!isValid) {
-    return res.status(400).json({ success: false, message: 'Invalid payment signature' });
-  }
-
-  const subscription = await Subscription.findOne({
-    _id: subscriptionId,
-    collegeId: req.user.collegeId,
+  const result = await verifyAndActivateSubscriptionPurchase(req, {
+    subscriptionId: body.subscriptionId,
     razorpayOrderId,
-  });
-
-  if (!subscription) {
-    return res.status(404).json({ success: false, message: 'Subscription not found' });
-  }
-
-  if (subscription.status === 'active' && subscription.razorpayPaymentId === razorpayPaymentId) {
-    return res.json({
-      success: true,
-      message: 'Subscription already activated',
-      subscription: serializeSubscription(subscription),
-    });
-  }
-
-  if (subscription.status !== 'created') {
-    return res.status(400).json({ success: false, message: 'Subscription order already processed' });
-  }
-
-  const { order, payment } = await confirmRazorpayPayment({
-    orderId: razorpayOrderId,
-    paymentId: razorpayPaymentId,
-    expectedAmount: subscription.amount,
-    currency: subscription.currency,
-  });
-
-  if (payment.status !== 'captured') {
-    await markSubscriptionPaymentFailed(req, subscription, 'Payment could not be captured', { razorpayPaymentId });
-    return res.status(400).json({ success: false, message: 'Payment is not captured by Razorpay yet' });
-  }
-
-  await activateSubscriptionPayment(req, subscription, {
     razorpayPaymentId,
     razorpaySignature,
-    receiptNo: `PAY-SUB-${Date.now()}`,
-    orderStatus: order?.status,
-    paymentStatus: payment.status,
-    paymentMethod: payment.method,
-    email: payment.email,
-    contact: payment.contact,
+    plan: body.plan,
+    billingCycle: body.billingCycle,
   });
 
   res.json({
     success: true,
-    message: 'Subscription activated',
-    subscription: serializeSubscription(subscription),
+    alreadyProcessed: Boolean(result.alreadyProcessed),
+    message: result.alreadyProcessed ? 'Subscription already activated' : 'Subscription activated',
+    subscription: result.subscription,
   });
 });
 
 // @desc    Get live Razorpay payment status for a subscription order
 const getSubscriptionPaymentStatus = asyncHandler(async (req, res) => {
+  const target = resolveSubscriptionTarget(req);
   const subscription = await Subscription.findOne({
     _id: req.params.subscriptionId,
-    collegeId: req.user.collegeId,
+    ...target.ownerFilter,
   });
 
   if (!subscription) {
@@ -330,13 +154,13 @@ const getSubscriptionPaymentStatus = asyncHandler(async (req, res) => {
 
   let payment = subscription.razorpayPaymentId
     ? await Payment.findOne({
-      collegeId: req.user.collegeId,
+      ...target.ownerFilter,
       type: 'subscription',
       referenceId: subscription._id,
       razorpayPaymentId: subscription.razorpayPaymentId,
     })
     : await Payment.findOne({
-      collegeId: req.user.collegeId,
+      ...target.ownerFilter,
       type: 'subscription',
       referenceId: subscription._id,
       razorpayOrderId: subscription.razorpayOrderId,
@@ -353,15 +177,20 @@ const getSubscriptionPaymentStatus = asyncHandler(async (req, res) => {
         paymentId: lookupPaymentId,
         expectedAmount: subscription.amount,
         currency: subscription.currency,
+        usePlatformGateway: true,
       });
       razorpayOrder = confirmation.order;
       razorpayPayment = confirmation.payment;
 
       if (confirmation.localStatus === 'captured') {
-        await activateSubscriptionPayment(req, subscription, {
+        const gwStatus = await getSafePlatformGatewayStatus();
+        await activateSubscriptionRecord(req, subscription, {
           razorpayPaymentId: razorpayPayment.id,
           razorpaySignature: subscription.razorpaySignature,
           receiptNo: payment?.receiptNo || `PAY-SUB-${Date.now()}`,
+          gatewayKeyId: gwStatus.keyId || subscription.gatewayKeyId,
+          ownerAccountLabel: gwStatus.accountLabel,
+          mode: gwStatus.mode || subscription.mode,
           orderStatus: razorpayOrder?.status,
           paymentStatus: razorpayPayment.status,
           paymentMethod: razorpayPayment.method,
@@ -375,7 +204,7 @@ const getSubscriptionPaymentStatus = asyncHandler(async (req, res) => {
       }
 
       payment = await Payment.findOne({
-        collegeId: req.user.collegeId,
+        ...target.ownerFilter,
         type: 'subscription',
         razorpayOrderId: subscription.razorpayOrderId,
       });
@@ -406,16 +235,21 @@ const getSubscriptionPaymentStatus = asyncHandler(async (req, res) => {
   });
 });
 
-// @desc    Get current active subscription for college
+// @desc    Get current active subscription for college or user
 const getSubscription = asyncHandler(async (req, res) => {
+  const target = resolveSubscriptionTarget(req);
   const subscription = await Subscription.findOne({
-    collegeId: req.user.collegeId,
+    ...target.ownerFilter,
     status: { $in: ['active', 'created'] },
-  }).sort({ createdAt: -1 });
+  }).sort({ status: 1, createdAt: -1 });
 
   if (!subscription) {
-    const fallbackSubscription = await getFallbackCollegeSubscription(req.user.collegeId);
-    return res.json({ success: true, subscription: fallbackSubscription, isActive: Boolean(fallbackSubscription?.isActive) });
+    const fallbackSubscription = await getFallbackCollegeSubscription(target.collegeId);
+    return res.json({
+      success: true,
+      subscription: fallbackSubscription,
+      isActive: Boolean(fallbackSubscription?.isActive),
+    });
   }
 
   res.json({
@@ -424,10 +258,11 @@ const getSubscription = asyncHandler(async (req, res) => {
   });
 });
 
-// @desc    Get payment history for college
+// @desc    Get payment history for current college or user
 const getPaymentHistory = asyncHandler(async (req, res) => {
+  const target = resolveSubscriptionTarget(req);
   const payments = await Payment.find({
-    collegeId: req.user.collegeId,
+    ...target.ownerFilter,
     type: 'subscription',
   }).sort({ createdAt: -1 }).lean();
 
@@ -451,6 +286,8 @@ const getPaymentHistory = asyncHandler(async (req, res) => {
       paymentId: payment.razorpayPaymentId || payment.receiptNo || String(payment._id),
       receiptNo: payment.receiptNo,
       status,
+      ownerGateway: payment.ownerGateway !== false,
+      ownerAccountLabel: payment.metadata?.ownerAccountLabel || 'Vishva ERP Owner Account',
       description: payment.description,
     };
   });
@@ -460,6 +297,7 @@ const getPaymentHistory = asyncHandler(async (req, res) => {
 
 // @desc    Download subscription receipt
 const getSubscriptionReceipt = asyncHandler(async (req, res) => {
+  const target = resolveSubscriptionTarget(req);
   const { paymentId } = req.params;
   const paymentLookup = [{ razorpayPaymentId: paymentId }, { receiptNo: paymentId }];
   if (mongoose.Types.ObjectId.isValid(paymentId)) {
@@ -467,7 +305,7 @@ const getSubscriptionReceipt = asyncHandler(async (req, res) => {
   }
 
   const payment = await Payment.findOne({
-    collegeId: req.user.collegeId,
+    ...target.ownerFilter,
     type: 'subscription',
     $or: paymentLookup,
   }).lean();
@@ -477,7 +315,7 @@ const getSubscriptionReceipt = asyncHandler(async (req, res) => {
   }
 
   const [college, subscription] = await Promise.all([
-    College.findById(payment.collegeId).lean(),
+    payment.collegeId ? College.findById(payment.collegeId).lean() : null,
     payment.referenceId ? Subscription.findById(payment.referenceId).lean() : null,
   ]);
 
@@ -490,14 +328,15 @@ const getSubscriptionReceipt = asyncHandler(async (req, res) => {
 
 // @desc    Quick subscription status check
 const getSubscriptionStatus = asyncHandler(async (req, res) => {
+  const target = resolveSubscriptionTarget(req);
   const subscription = await Subscription.findOne({
-    collegeId: req.user.collegeId,
+    ...target.ownerFilter,
     status: 'active',
     endDate: { $gt: new Date() },
   }).select('plan endDate billingCycle status');
 
-  const isActive = !!subscription;
-  const fallbackSubscription = !isActive ? await getFallbackCollegeSubscription(req.user.collegeId) : null;
+  const isActive = Boolean(subscription);
+  const fallbackSubscription = !isActive ? await getFallbackCollegeSubscription(target.collegeId) : null;
 
   res.json({
     success: true,
@@ -510,8 +349,40 @@ const getSubscriptionStatus = asyncHandler(async (req, res) => {
   });
 });
 
+// @desc    Cancel current active subscription for college or user
+const cancelOwnSubscription = asyncHandler(async (req, res) => {
+  const target = resolveSubscriptionTarget(req);
+  const subscription = await Subscription.findOne({
+    ...target.ownerFilter,
+    status: 'active',
+  }).sort({ endDate: -1 });
+
+  if (!subscription) {
+    return res.status(404).json({ success: false, message: 'No active subscription found' });
+  }
+
+  subscription.status = 'cancelled';
+  await subscription.save();
+
+  emitDataChange(req, {
+    collegeId: subscription.collegeId ? String(subscription.collegeId) : undefined,
+    userIds: subscription.userId ? [String(subscription.userId)] : [],
+    roles: ['superadmin', 'super_admin', 'collegeAdmin', 'college_admin'],
+    resource: 'subscriptions',
+    action: 'cancelled',
+    subscriptionId: String(subscription._id),
+  });
+
+  res.json({
+    success: true,
+    message: 'Subscription cancelled',
+    subscription: serializeSubscription(subscription),
+  });
+});
+
 module.exports = {
   getPlans,
+  getGatewayStatus,
   createOrder,
   verifyPayment,
   getSubscriptionPaymentStatus,
@@ -519,4 +390,5 @@ module.exports = {
   getPaymentHistory,
   getSubscriptionStatus,
   getSubscriptionReceipt,
+  cancelOwnSubscription,
 };

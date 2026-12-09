@@ -101,7 +101,7 @@
     <header class="erp-topbar">
       <div class="topbar-left">
         <button class="topbar-hamburger" id="hamburger"><i class="fas fa-bars"></i></button>
-        <div class="topbar-breadcrumb">College Admin / <span>Subscription & Billing</span></div>
+        <div class="topbar-breadcrumb">Portal / <span>Subscription & Billing</span></div>
       </div>
       <div class="topbar-right">
         <div class="topbar-avatar" id="topbar-avatar">A</div>
@@ -120,6 +120,7 @@
             <div style="font-size:13px;opacity:.8;margin-bottom:4px;display:flex;align-items:center;gap:6px"><span class="live-dot" style="margin-right:4px"></span>Subscription Overview</div>
             <h1 data-cms="college-admin.subscription.h1.1" style="font-size:28px;font-weight:900;margin-bottom:4px" id="heroPlanName">Loading...</h1>
             <div style="font-size:14px;opacity:.85" id="heroPlanStatus">Checking your plan...</div>
+            <div style="font-size:12px;margin-top:8px;display:inline-flex;align-items:center;gap:6px;background:rgba(255,255,255,0.16);padding:4px 10px;border-radius:999px" id="ownerGatewayHeroBadge"><i class="fas fa-shield-halved"></i> Payments settle to Platform Owner Razorpay</div>
           </div>
           <div style="display:flex;gap:12px;flex-wrap:wrap">
             <div style="background:rgba(255,255,255,.15);border-radius:12px;padding:14px 20px;text-align:center;backdrop-filter:blur(10px)">
@@ -405,7 +406,7 @@
 <script src="../../live/live-admin-pages.js"></script>
 <script>
 (function(){
-  let currentSubscription=null,plans=[],payments=[],billingCycle='yearly',paymentPage=1;
+  let currentSubscription=null,plans=[],payments=[],ownerGatewayInfo=null,billingCycle='yearly',paymentPage=1;
   const paymentLimit=10;
   let countdownInterval=null;
 
@@ -744,11 +745,28 @@
   }
 
   // ===== DATA LOADING =====
+  function renderOwnerGatewayBanner(){
+    const el=document.getElementById('ownerGatewayHeroBadge');
+    if(!el) return;
+    if(!ownerGatewayInfo){ el.innerHTML='<i class="fas fa-shield-halved"></i> Payments go directly to Platform Owner Razorpay'; return; }
+    if(!ownerGatewayInfo.configured || ownerGatewayInfo.enabled===false){
+      el.innerHTML='<i class="fas fa-triangle-exclamation"></i> Owner Razorpay checkout paused or not configured by Super Admin';
+      return;
+    }
+    const label=window.escapeHTML?window.escapeHTML(ownerGatewayInfo.accountLabel||'Platform Owner'):(ownerGatewayInfo.accountLabel||'Platform Owner');
+    const mode=String(ownerGatewayInfo.mode||'test').toUpperCase();
+    el.innerHTML=`<i class="fas fa-circle-check"></i> Paid directly to ${label} via Razorpay (${mode})`;
+  }
+
   async function loadAll(){
-    const [subRes,payRes]=await Promise.all([
+    const [plansRes,subRes,payRes]=await Promise.all([
+      window.api.request('/subscriptions/plans',{silent:true}).catch(()=>({plans:null,ownerGateway:null})),
       window.api.request('/subscriptions/current',{silent:true}).catch(()=>({subscription:null})),
       window.api.request('/subscriptions/payments',{silent:true}).catch(()=>({payments:[]})),
     ]);
+    if(Array.isArray(plansRes?.plans)&&plansRes.plans.length){plans=plansRes.plans;}
+    if(plansRes?.ownerGateway){ownerGatewayInfo=plansRes.ownerGateway;}
+    renderOwnerGatewayBanner();
     currentSubscription=normalizeSub(subRes.subscription||subRes.data);
     payments=(payRes.payments||payRes.data||[]).map(normalizePayment);
     renderHero();renderUsage();renderAlerts();renderCurrentPlan();renderCountdown();renderBillingSummary();renderPlanFeatures();renderTimeline();renderPlans();renderFeatureTable();renderInvoices();renderPayments();renderSettings();
@@ -795,9 +813,15 @@
     }).join('');
   };
   window.openCancelModal=function(){document.getElementById('cancelModal').classList.add('open')};
-  window.confirmCancel=function(){
+  window.confirmCancel=async function(){
     closeModal('cancelModal');
-    showToast('Subscription cancellation request submitted. Contact support for assistance.','info');
+    try{
+      await window.api.request('/subscriptions/cancel',{method:'POST'});
+      showToast('Subscription cancelled successfully.','success');
+      await loadAll();
+    }catch(e){
+      showToast(e.message||'Failed to cancel subscription','error');
+    }
   };
 
   window.changePage=function(p){paymentPage=p;renderPayments()};
@@ -823,25 +847,25 @@
     const user=window.api.getUser();
     if(!window.Razorpay){showToast('Payment gateway is not available right now','error');return;}
     paymentInProgress = true;
-    showSubPaymentStatus('Creating payment order...','processing');
-    try{
-      const orderRes=await window.api.request('/subscriptions/create-order',{method:'POST',body:JSON.stringify({plan:planId,billingCycle:cycle})});
-      if(!orderRes||!orderRes.order||!orderRes.key){showSubPaymentStatus('Failed to create payment order','error');paymentInProgress=false;return;}
-      showSubPaymentStatus('Opening Razorpay checkout...','processing');
-      const options={
-        key:orderRes.key,amount:orderRes.order.amount,currency:orderRes.order.currency||'INR',
-        name:'Vishva ERP',description:plan.name+' Subscription ('+cycle.charAt(0).toUpperCase()+cycle.slice(1)+')',
-        order_id:orderRes.order.id,
-        image:'/icons/icon.svg',
-        notes:{subscriptionId:orderRes.subscriptionId,plan:planId,billingCycle:cycle},
-        handler:async function(response){
-          showSubPaymentStatus('Verifying payment...','processing');
-          try{
-            await window.api.request('/subscriptions/verify',{method:'POST',body:JSON.stringify({razorpayOrderId:response.razorpay_order_id,razorpayPaymentId:response.razorpay_payment_id,razorpaySignature:response.razorpay_signature,subscriptionId:orderRes.subscriptionId})}).catch(()=>pollSubscriptionActivation(orderRes.subscriptionId,response.razorpay_payment_id,7));
-            showSubPaymentStatus('Payment successful! Subscription activated.','success');
-            paymentInProgress = false;
-            setTimeout(()=>loadAll(), 1200);
-          }catch(e){
+      showSubPaymentStatus('Creating payment order...','processing');
+      try{
+        const orderRes=await window.api.request('/subscriptions/create-order',{method:'POST',body:JSON.stringify({plan:planId,billingCycle:cycle})});
+        if(!orderRes||!orderRes.order||!orderRes.key){showSubPaymentStatus('Failed to create payment order','error');paymentInProgress=false;return;}
+        showSubPaymentStatus('Opening Razorpay checkout...','processing');
+        const options={
+          key:orderRes.key,amount:orderRes.order.amount,currency:orderRes.order.currency||'INR',
+          name:orderRes.ownerAccount?.label||'Vishva ERP',description:plan.name+' Subscription ('+cycle.charAt(0).toUpperCase()+cycle.slice(1)+')',
+          order_id:orderRes.order.id,
+          image:'/icons/icon.svg',
+          notes:{subscriptionId:orderRes.subscriptionId,plan:planId,billingCycle:cycle,ownerGateway:'true'},
+          handler:async function(response){
+            showSubPaymentStatus('Verifying payment with Owner Razorpay...','processing');
+            try{
+              await window.api.request('/subscriptions/verify',{method:'POST',body:JSON.stringify({plan:planId,billingCycle:cycle,razorpayOrderId:response.razorpay_order_id,razorpayPaymentId:response.razorpay_payment_id,razorpaySignature:response.razorpay_signature,subscriptionId:orderRes.subscriptionId})}).catch(()=>pollSubscriptionActivation(orderRes.subscriptionId,response.razorpay_payment_id,7));
+              showSubPaymentStatus('Payment successful! Subscription activated.','success');
+              paymentInProgress = false;
+              setTimeout(()=>loadAll(), 900);
+            }catch(e){
             showSubPaymentStatus(e.message||'Payment received but verification failed. Retrying...','error');
             try {
               await pollSubscriptionActivation(orderRes.subscriptionId, response.razorpay_payment_id, 5);

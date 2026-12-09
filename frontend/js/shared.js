@@ -344,6 +344,9 @@ function getPageGuardRoles(path = window.location.pathname) {
     if (/\/pages\/college-admin\/(transport|logistics)\.html$/.test(normalizedPath)) {
       return ['collegeAdmin', 'transport'];
     }
+    if (/\/pages\/college-admin\/subscription\.html$/.test(normalizedPath)) {
+      return ['superadmin', 'collegeAdmin', 'faculty', 'student', 'parent', 'accountant', 'librarian', 'warden', 'transport'];
+    }
     if (/\/pages\/college-admin\/profile\.html$/.test(normalizedPath)) {
       return ['collegeAdmin', 'accountant', 'librarian', 'warden', 'transport'];
     }
@@ -681,6 +684,20 @@ function initSidebar() {
         if (anchor && anchor.parentNode === nav) nav.insertBefore(a, anchor);
         else nav.appendChild(a);
       });
+    }
+  }
+  const navContainer = sidebar.querySelector('.sidebar-nav');
+  if (navContainer && activeUserRole && !currentPath.toLowerCase().includes('/pages/super-admin/')) {
+    const hasSubLink = Array.from(navContainer.querySelectorAll('.nav-link'))
+      .some((l) => normalizeLocalPath(l.getAttribute('href')) === '/pages/college-admin/subscription.html');
+    if (!hasSubLink) {
+      const anchor = navContainer.querySelector('a[href$="profile.html"]');
+      const subLink = document.createElement('a');
+      subLink.className = 'nav-link';
+      subLink.href = '/pages/college-admin/subscription.html';
+      subLink.innerHTML = '<i class="nav-link-icon fas fa-crown"></i> <span class="nav-link-label">Subscription</span>';
+      if (anchor && anchor.parentNode === navContainer) navContainer.insertBefore(subLink, anchor);
+      else navContainer.appendChild(subLink);
     }
   }
   document.querySelectorAll('.nav-link').forEach(link => {

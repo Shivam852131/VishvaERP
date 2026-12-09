@@ -10,6 +10,9 @@ const {
   getGlobalAnalytics, getSystemHealth, broadcastNotice, bulkToggleUsers,
   bulkDeleteDocuments, exportCollection, getCollectionStatsByCollege,
   importUsers, getCollegeDrillDown, getAllSubscriptions, createSubscription, cancelSubscription,
+  updateSubscriptionStatus, getOwnerSubscriptionPayments, getOwnerSubscriptionGateway,
+  saveOwnerSubscriptionGateway, verifyOwnerSubscriptionGateway, toggleOwnerSubscriptionGateway,
+  deleteOwnerSubscriptionGateway, getOwnerSubscriptionPlans, updateOwnerSubscriptionPlans,
   getEnhancedAuditLogs, exportUserData, deleteUserData,
 } = require('../controllers/superAdminController');
 
@@ -70,11 +73,27 @@ router.delete('/database/collection/:collection/:docId', deleteCollectionDocumen
 router.post('/database/collection/:collection/bulk-delete', bulkDeleteDocuments);
 router.get('/database/collection/:collection/export', exportCollection);
 
-// ── Subscription Management ───────────────────────────
+// ── Subscription & Owner Razorpay Management ───────────
+router.route('/subscription-gateway')
+  .get(getOwnerSubscriptionGateway)
+  .post(saveOwnerSubscriptionGateway)
+  .put(saveOwnerSubscriptionGateway)
+  .delete(deleteOwnerSubscriptionGateway);
+
+router.post('/subscription-gateway/verify', verifyOwnerSubscriptionGateway);
+router.post('/subscription-gateway/toggle', toggleOwnerSubscriptionGateway);
+
+router.route('/subscription-plans')
+  .get(getOwnerSubscriptionPlans)
+  .put(updateOwnerSubscriptionPlans);
+
+router.get('/subscriptions/payments', getOwnerSubscriptionPayments);
+
 router.route('/subscriptions')
   .get(getAllSubscriptions)
   .post(createSubscription);
 
+router.patch('/subscriptions/:id/status', updateSubscriptionStatus);
 router.patch('/subscriptions/:id/cancel', cancelSubscription);
 
 // ── Audit Logs ───────────────────────────────────────

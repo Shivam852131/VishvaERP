@@ -7,6 +7,7 @@ const Leave = require('../models/Leave');
 const Broadcast = require('../models/Broadcast');
 const PlatformSetting = require('../models/PlatformSetting');
 const Subscription = require('../models/Subscription');
+const Payment = require('../models/Payment');
 const AuditLog = require('../models/AuditLog');
 const mongoose = require('mongoose');
 const { isSuperAdmin, canonicalRole, toWebsiteRole } = require('../middleware/rbac');
@@ -15,6 +16,14 @@ const { emitDataChange } = require('../utils/realtime');
 const { logAudit } = require('../services/auditService');
 const { regexFilter } = require('../utils/parseHelpers');
 const { buildUpdate } = require('../utils/safeUpdate');
+const { encrypt, decrypt, hasMasterKey } = require('../utils/encryption');
+const { getSafePlatformGatewayStatus } = require('../services/razorpayService');
+const {
+  CYCLE_MONTHS,
+  DEFAULT_SUBSCRIPTION_PLANS,
+  getSubscriptionPlans,
+  normalizeBillingCycle,
+} = require('../services/subscriptionService');
 
 /**
  * Fields that must never leave the database through the raw-driver endpoints.
@@ -27,6 +36,7 @@ const SENSITIVE_FIELDS = {
   users: ['password', 'passwordHash', 'tokenVersion', 'googleId', 'resetPasswordToken', 'resetPasswordExpire', 'twoFactorSecret', 'refreshTokens'],
   otps: ['otp'],
   paymentconfigs: ['razorpayKeySecretEncrypted', 'razorpayWebhookSecretEncrypted'],
+  platformsettings: ['ai.apiKey', 'subscriptionGateway.keySecret', 'subscriptionGateway.webhookSecret'],
 };
 
 /**
@@ -38,7 +48,12 @@ const redactSensitive = (collection, docs) => {
   return docs.map((doc) => {
     const clone = { ...doc };
     for (const field of fields) {
-      if (clone[field] !== undefined) {
+      if (field.includes('.')) {
+        const [parent, child] = field.split('.');
+        if (clone[parent] && typeof clone[parent] === 'object' && clone[parent][child] !== undefined) {
+          clone[parent] = { ...clone[parent], [child]: '[redacted]' };
+        }
+      } else if (clone[field] !== undefined) {
         clone[field] = '[redacted]';
       }
     }
@@ -148,6 +163,22 @@ const sanitizeSettings = (settings) => ({
     apiKeyMasked: maskSecret(settings.ai?.apiKey || ''),
     apiKeyConfigured: Boolean(settings.ai?.apiKey),
   },
+  subscriptionGateway: {
+    provider: settings.subscriptionGateway?.provider || 'razorpay',
+    accountLabel: settings.subscriptionGateway?.accountLabel || 'Vishva ERP Owner Account',
+    ownerName: settings.subscriptionGateway?.ownerName || 'Platform Owner',
+    ownerEmail: settings.subscriptionGateway?.ownerEmail || '',
+    keyId: settings.subscriptionGateway?.keyId || '',
+    keySecretMasked: settings.subscriptionGateway?.keySecret ? '********' : '',
+    webhookConfigured: Boolean(settings.subscriptionGateway?.webhookSecret),
+    mode: settings.subscriptionGateway?.mode || 'test',
+    enabled: settings.subscriptionGateway?.enabled !== false,
+    configured: Boolean(settings.subscriptionGateway?.keyId && settings.subscriptionGateway?.keySecret),
+    lastVerifiedAt: settings.subscriptionGateway?.lastVerifiedAt || null,
+  },
+  subscriptionPlans: Array.isArray(settings.subscriptionPlans) && settings.subscriptionPlans.length
+    ? settings.subscriptionPlans
+    : DEFAULT_SUBSCRIPTION_PLANS,
   website: settings.website,
   uiText: settings.uiText || {},
   updatedAt: settings.updatedAt,
@@ -1035,52 +1066,575 @@ const getCollegeDrillDown = asyncHandler(async (req, res) => {
   });
 
 // ─────────────────────────────────────────────
-// SUBSCRIPTION MANAGEMENT
+// OWNER RAZORPAY & SUBSCRIPTION MANAGEMENT
 // ─────────────────────────────────────────────
 
-const getAllSubscriptions = asyncHandler(async (req, res) => {
-    const { page = 1, limit = 20, status, plan, collegeId } = req.query;
-    const query = {};
-    if (status) query.status = status;
-    if (plan) query.plan = plan;
-    if (collegeId) query.collegeId = collegeId;
+const getOwnerSubscriptionGateway = asyncHandler(async (req, res) => {
+  const gateway = await getSafePlatformGatewayStatus();
+  res.json({ success: true, gateway });
+});
 
-    const subs = await Subscription.find(query)
-      .populate('collegeId', 'name code')
-      .sort({ createdAt: -1 })
-      .skip((page - 1) * parseInt(limit))
-      .limit(parseInt(limit));
-    const total = await Subscription.countDocuments(query);
+const saveOwnerSubscriptionGateway = asyncHandler(async (req, res) => {
+  const {
+    keyId,
+    keySecret,
+    webhookSecret,
+    accountLabel,
+    ownerName,
+    ownerEmail,
+    mode,
+    enabled,
+  } = req.body || {};
 
-    res.json({ success: true, subscriptions: subs, total, page: parseInt(page), pages: Math.ceil(total / parseInt(limit)) });
+  const trimmedKeyId = String(keyId || '').trim();
+  if (!trimmedKeyId || !trimmedKeyId.startsWith('rzp_')) {
+    return res.status(400).json({
+      success: false,
+      message: 'Valid Razorpay Key ID starting with rzp_test_ or rzp_live_ is required.',
+    });
+  }
+
+  const inferredMode = trimmedKeyId.startsWith('rzp_live_') ? 'live' : 'test';
+  const normalizedMode = mode === 'live' || mode === 'test' ? mode : inferredMode;
+
+  const settings = await ensurePlatformSettings();
+  const existingGw = asPlain(settings.subscriptionGateway);
+
+  const rawKeySecret = keySecret !== undefined && keySecret !== null ? String(keySecret).trim() : '';
+  const hasExistingSecret = Boolean(existingGw?.keySecret);
+  if (!rawKeySecret && !hasExistingSecret) {
+    return res.status(400).json({
+      success: false,
+      message: 'Razorpay Key Secret is required for initial configuration.',
+    });
+  }
+
+  if ((rawKeySecret || (webhookSecret && String(webhookSecret).trim())) && !hasMasterKey()) {
+    return res.status(500).json({
+      success: false,
+      message: 'MASTER_ENCRYPTION_KEY environment variable is required to store encrypted payment secrets.',
+    });
+  }
+
+  const encryptedKeySecret = rawKeySecret ? encrypt(rawKeySecret) : existingGw.keySecret;
+  let encryptedWebhookSecret = existingGw.webhookSecret || '';
+  if (webhookSecret !== undefined) {
+    const trimmedWh = String(webhookSecret || '').trim();
+    encryptedWebhookSecret = trimmedWh ? encrypt(trimmedWh) : '';
+  }
+
+  settings.subscriptionGateway = {
+    provider: 'razorpay',
+    accountLabel: accountLabel !== undefined ? String(accountLabel).trim() || 'Vishva ERP Owner Account' : (existingGw.accountLabel || 'Vishva ERP Owner Account'),
+    ownerName: ownerName !== undefined ? String(ownerName).trim() || 'Platform Owner' : (existingGw.ownerName || 'Platform Owner'),
+    ownerEmail: ownerEmail !== undefined ? String(ownerEmail).trim() : (existingGw.ownerEmail || req.user?.email || ''),
+    keyId: trimmedKeyId,
+    keySecret: encryptedKeySecret,
+    webhookSecret: encryptedWebhookSecret,
+    mode: normalizedMode,
+    enabled: enabled !== undefined ? Boolean(enabled) : (existingGw.enabled !== undefined ? existingGw.enabled : true),
+    lastVerifiedAt: rawKeySecret ? null : (existingGw.lastVerifiedAt || null),
+    updatedAt: new Date(),
+    updatedBy: req.user?._id || null,
+    updatedByEmail: req.user?.email || '',
+  };
+
+  await settings.save();
+  const gateway = await getSafePlatformGatewayStatus();
+
+  logAudit(req, 'update', 'owner_subscription_gateway', {
+    description: `Updated Super Admin Owner Razorpay account (${normalizedMode}, enabled=${gateway.enabled})`,
+    metadata: { keyId: gateway.keyId, mode: normalizedMode, enabled: gateway.enabled },
   });
+
+  emitDataChange(req, {
+    roles: ['superadmin', 'super_admin', 'collegeAdmin', 'college_admin'],
+    resource: 'platform-settings',
+    action: 'owner-gateway-updated',
+  });
+
+  res.json({
+    success: true,
+    message: 'Owner Razorpay account saved for all subscription payments.',
+    gateway,
+  });
+});
+
+const verifyOwnerSubscriptionGateway = asyncHandler(async (req, res) => {
+  const settings = await ensurePlatformSettings();
+  const existingGw = asPlain(settings.subscriptionGateway);
+
+  const testKeyId = String(req.body?.keyId || existingGw?.keyId || '').trim();
+  const suppliedSecret = req.body?.keySecret ? String(req.body.keySecret).trim() : '';
+  const testKeySecret = suppliedSecret || (existingGw?.keySecret ? decrypt(existingGw.keySecret) : '');
+
+  if (!testKeyId || !testKeySecret) {
+    return res.status(400).json({
+      success: false,
+      message: 'Please save or enter both Razorpay Key ID and Key Secret to test connection.',
+    });
+  }
+
+  let verified = false;
+  let errorMsg = '';
+  if (process.env.NODE_ENV === 'test' && process.env.ENABLE_LIVE_RAZORPAY_IN_TEST !== 'true') {
+    verified = testKeyId.startsWith('rzp_') && testKeySecret.length >= 8;
+    if (!verified) errorMsg = 'Invalid Razorpay test key format.';
+  } else {
+    try {
+      const Razorpay = require('razorpay');
+      const rzp = new Razorpay({ key_id: testKeyId, key_secret: testKeySecret });
+      await rzp.orders.all({ count: 1 });
+      verified = true;
+    } catch (err) {
+      errorMsg = err?.error?.description || err?.message || 'Razorpay credential verification failed';
+    }
+  }
+
+  if (!verified) {
+    return res.status(400).json({
+      success: false,
+      message: `Razorpay verification failed: ${errorMsg}`,
+    });
+  }
+
+  if (existingGw?.keyId && !suppliedSecret) {
+    settings.subscriptionGateway = {
+      ...existingGw,
+      lastVerifiedAt: new Date(),
+    };
+    await settings.save();
+  }
+
+  const gateway = await getSafePlatformGatewayStatus();
+  logAudit(req, 'verify', 'owner_subscription_gateway', {
+    description: 'Verified Owner Razorpay subscription gateway connection',
+    metadata: { keyId: testKeyId, mode: gateway.mode },
+  });
+
+  res.json({
+    success: true,
+    message: 'Owner Razorpay connection verified successfully.',
+    gateway,
+  });
+});
+
+const toggleOwnerSubscriptionGateway = asyncHandler(async (req, res) => {
+  if (typeof req.body?.enabled !== 'boolean') {
+    return res.status(400).json({ success: false, message: 'Boolean "enabled" flag is required.' });
+  }
+
+  const settings = await ensurePlatformSettings();
+  const existingGw = asPlain(settings.subscriptionGateway);
+  if (!existingGw?.keyId || !existingGw?.keySecret) {
+    return res.status(400).json({
+      success: false,
+      message: 'Save Owner Razorpay credentials in Database before enabling or pausing.',
+    });
+  }
+
+  settings.subscriptionGateway = {
+    ...existingGw,
+    enabled: req.body.enabled,
+    updatedAt: new Date(),
+    updatedBy: req.user?._id || null,
+    updatedByEmail: req.user?.email || '',
+  };
+  await settings.save();
+
+  const gateway = await getSafePlatformGatewayStatus();
+  logAudit(req, 'toggle', 'owner_subscription_gateway', {
+    description: `${req.body.enabled ? 'Enabled' : 'Paused'} Owner Razorpay subscription gateway`,
+    metadata: { enabled: req.body.enabled },
+  });
+
+  emitDataChange(req, {
+    roles: ['superadmin', 'super_admin', 'collegeAdmin', 'college_admin'],
+    resource: 'platform-settings',
+    action: 'owner-gateway-toggled',
+  });
+
+  res.json({
+    success: true,
+    message: req.body.enabled
+      ? 'Owner Razorpay subscription collection enabled.'
+      : 'Owner Razorpay subscription collection paused.',
+    gateway,
+  });
+});
+
+const deleteOwnerSubscriptionGateway = asyncHandler(async (req, res) => {
+  const settings = await ensurePlatformSettings();
+  settings.subscriptionGateway = {
+    provider: 'razorpay',
+    accountLabel: 'Vishva ERP Owner Account',
+    ownerName: 'Platform Owner',
+    ownerEmail: '',
+    keyId: '',
+    keySecret: '',
+    webhookSecret: '',
+    mode: 'test',
+    enabled: false,
+    lastVerifiedAt: null,
+    updatedAt: new Date(),
+    updatedBy: req.user?._id || null,
+    updatedByEmail: req.user?.email || '',
+  };
+  await settings.save();
+
+  const gateway = await getSafePlatformGatewayStatus();
+  logAudit(req, 'delete', 'owner_subscription_gateway', {
+    description: 'Removed Owner Razorpay subscription configuration from database',
+  });
+
+  emitDataChange(req, {
+    roles: ['superadmin', 'super_admin', 'collegeAdmin', 'college_admin'],
+    resource: 'platform-settings',
+    action: 'owner-gateway-deleted',
+  });
+
+  res.json({
+    success: true,
+    message: 'Owner Razorpay database configuration removed.',
+    gateway,
+  });
+});
+
+const getOwnerSubscriptionPlans = asyncHandler(async (req, res) => {
+  const plans = await getSubscriptionPlans({ includeInactive: true });
+  res.json({ success: true, plans });
+});
+
+const updateOwnerSubscriptionPlans = asyncHandler(async (req, res) => {
+  const incoming = Array.isArray(req.body?.plans) ? req.body.plans : null;
+  if (!incoming || incoming.length === 0) {
+    return res.status(400).json({ success: false, message: 'A non-empty plans array is required.' });
+  }
+
+  const defaultsById = new Map(DEFAULT_SUBSCRIPTION_PLANS.map((p) => [p.id, p]));
+  const updatedPlans = [];
+
+  for (const item of incoming) {
+    const id = String(item?.id || '').toLowerCase().trim();
+    const base = defaultsById.get(id);
+    if (!base) continue;
+
+    const monthlyPrice = Number(item.monthlyPrice ?? item.pricing?.monthly ?? base.monthlyPrice);
+    const quarterlyPrice = Number(item.quarterlyPrice ?? item.pricing?.quarterly ?? base.quarterlyPrice);
+    const halfYearlyPrice = Number(item.halfYearlyPrice ?? item.pricing?.halfyearly ?? base.halfYearlyPrice);
+    const yearlyPrice = Number(item.yearlyPrice ?? item.pricing?.yearly ?? base.yearlyPrice);
+
+    if ([monthlyPrice, quarterlyPrice, halfYearlyPrice, yearlyPrice].some((v) => !Number.isFinite(v) || v < 0)) {
+      return res.status(400).json({ success: false, message: `Invalid price configured for ${id} plan.` });
+    }
+
+    updatedPlans.push({
+      id,
+      name: String(item.name || base.name).trim(),
+      tagline: String(item.tagline ?? base.tagline ?? '').trim(),
+      badge: String(item.badge ?? base.badge ?? '').trim(),
+      monthlyPrice,
+      quarterlyPrice,
+      halfYearlyPrice,
+      yearlyPrice,
+      studentLimit: Number.isFinite(Number(item.studentLimit)) ? Number(item.studentLimit) : base.studentLimit,
+      facultyLimit: Number.isFinite(Number(item.facultyLimit)) ? Number(item.facultyLimit) : base.facultyLimit,
+      features: Array.isArray(item.features)
+        ? item.features.map((f) => String(f || '').trim()).filter(Boolean)
+        : base.features,
+      active: item.active !== undefined ? Boolean(item.active) : true,
+    });
+  }
+
+  if (updatedPlans.length === 0) {
+    return res.status(400).json({ success: false, message: 'No recognized plans (basic, pro, enterprise) provided.' });
+  }
+
+  const settings = await ensurePlatformSettings();
+  settings.subscriptionPlans = updatedPlans;
+  await settings.save();
+
+  const plans = await getSubscriptionPlans({ includeInactive: true });
+  logAudit(req, 'update', 'subscription_plans', {
+    description: 'Updated platform subscription plans and pricing',
+    metadata: { plans: plans.map((p) => ({ id: p.id, monthlyPrice: p.monthlyPrice, yearlyPrice: p.yearlyPrice })) },
+  });
+
+  emitDataChange(req, {
+    roles: ['superadmin', 'super_admin', 'collegeAdmin', 'college_admin'],
+    resource: 'subscription-plans',
+    action: 'updated',
+  });
+
+  res.json({ success: true, message: 'Subscription plans saved.', plans });
+});
+
+const getOwnerSubscriptionPayments = asyncHandler(async (req, res) => {
+  const { page = 1, limit = 30, status } = req.query;
+  const pageNum = Math.max(parseInt(page, 10) || 1, 1);
+  const limitNum = Math.min(Math.max(parseInt(limit, 10) || 30, 1), 100);
+
+  const query = { type: 'subscription' };
+  if (status) query.status = status;
+
+  const startOfMonth = new Date();
+  startOfMonth.setDate(1);
+  startOfMonth.setHours(0, 0, 0, 0);
+
+  const [payments, total, totalsAgg, monthAgg, gateway] = await Promise.all([
+    Payment.find(query)
+      .populate('collegeId', 'name code')
+      .populate('userId', 'name email role')
+      .sort({ createdAt: -1 })
+      .skip((pageNum - 1) * limitNum)
+      .limit(limitNum)
+      .lean(),
+    Payment.countDocuments(query),
+    Payment.aggregate([
+      { $match: { type: 'subscription', status: 'captured' } },
+      { $group: { _id: null, totalCollected: { $sum: '$amount' }, capturedCount: { $sum: 1 } } },
+    ]),
+    Payment.aggregate([
+      { $match: { type: 'subscription', status: 'captured', createdAt: { $gte: startOfMonth } } },
+      { $group: { _id: null, monthCollected: { $sum: '$amount' }, monthCount: { $sum: 1 } } },
+    ]),
+    getSafePlatformGatewayStatus(),
+  ]);
+
+  const normalized = payments.map((p) => ({
+    id: String(p._id),
+    collegeId: p.collegeId?._id ? String(p.collegeId._id) : null,
+    collegeName: p.collegeId?.name || null,
+    collegeCode: p.collegeId?.code || null,
+    userId: p.userId?._id ? String(p.userId._id) : null,
+    buyerName: p.metadata?.buyerName || p.userId?.name || 'User',
+    buyerEmail: p.metadata?.buyerEmail || p.userId?.email || '',
+    buyerRole: p.metadata?.buyerRole || p.userId?.role || '',
+    plan: p.metadata?.plan || 'subscription',
+    billingCycle: p.metadata?.billingCycle || 'monthly',
+    amount: p.amount,
+    currency: p.currency || 'INR',
+    status: p.status,
+    razorpayOrderId: p.razorpayOrderId || '',
+    razorpayPaymentId: p.razorpayPaymentId || '',
+    receiptNo: p.receiptNo || '',
+    gatewayKeyId: p.gatewayKeyId || p.metadata?.gatewayKeyId || '',
+    ownerAccountLabel: p.metadata?.ownerAccountLabel || gateway.accountLabel,
+    description: p.description || '',
+    createdAt: p.createdAt,
+  }));
+
+  res.json({
+    success: true,
+    payments: normalized,
+    total,
+    page: pageNum,
+    pages: Math.max(Math.ceil(total / limitNum), 1),
+    summary: {
+      totalCollected: totalsAgg[0]?.totalCollected || 0,
+      capturedCount: totalsAgg[0]?.capturedCount || 0,
+      monthCollected: monthAgg[0]?.monthCollected || 0,
+      monthCount: monthAgg[0]?.monthCount || 0,
+    },
+    gateway,
+  });
+});
+
+const getAllSubscriptions = asyncHandler(async (req, res) => {
+  const { page = 1, limit = 30, status, plan, collegeId } = req.query;
+  const pageNum = Math.max(parseInt(page, 10) || 1, 1);
+  const limitNum = Math.min(Math.max(parseInt(limit, 10) || 30, 1), 100);
+  const query = {};
+  if (status) query.status = status;
+  if (plan) query.plan = plan;
+  if (collegeId) query.collegeId = collegeId;
+
+  const [subs, total, activeCount, revAgg, gateway, plans] = await Promise.all([
+    Subscription.find(query)
+      .populate('collegeId', 'name code plan planExpiry email')
+      .populate('userId', 'name email role')
+      .sort({ createdAt: -1 })
+      .skip((pageNum - 1) * limitNum)
+      .limit(limitNum),
+    Subscription.countDocuments(query),
+    Subscription.countDocuments({ status: 'active' }),
+    Payment.aggregate([
+      { $match: { type: 'subscription', status: 'captured' } },
+      { $group: { _id: null, totalCollected: { $sum: '$amount' }, count: { $sum: 1 } } },
+    ]),
+    getSafePlatformGatewayStatus(),
+    getSubscriptionPlans({ includeInactive: true }),
+  ]);
+
+  res.json({
+    success: true,
+    subscriptions: subs,
+    total,
+    page: pageNum,
+    pages: Math.max(Math.ceil(total / limitNum), 1),
+    summary: {
+      totalSubscriptions: total,
+      activeSubscriptions: activeCount,
+      ownerCollectedRevenue: revAgg[0]?.totalCollected || 0,
+      capturedPaymentsCount: revAgg[0]?.count || 0,
+    },
+    gateway,
+    plans,
+  });
+});
 
 const createSubscription = asyncHandler(async (req, res) => {
-    const { collegeId, plan, amount, billingCycle = 'monthly', startDate, endDate } = req.body;
-    if (!collegeId || !plan) return res.status(400).json({ success: false, message: 'collegeId and plan are required' });
-    const college = await College.findById(collegeId);
-    if (!college) return res.status(404).json({ success: false, message: 'College not found' });
+  const {
+    collegeId,
+    userId,
+    plan = 'pro',
+    amount,
+    billingCycle = 'monthly',
+    startDate,
+    endDate,
+    months,
+    notes,
+  } = req.body || {};
 
-    const sub = await Subscription.create({
-      collegeId, plan, amount: amount || 0, currency: 'INR',
-      status: 'active', billingCycle,
-      startDate: startDate || new Date(),
-      endDate: endDate || new Date(Date.now() + 30 * 86400000),
-    });
-    await College.findByIdAndUpdate(collegeId, { plan, planExpiry: sub.endDate });
-    logAudit(req, 'payment', 'subscription', { description: `Created ${plan} subscription for ${college.name}`, metadata: { collegeId, plan } });
-    res.status(201).json({ success: true, subscription: sub });
+  if (!collegeId && !userId) {
+    return res.status(400).json({ success: false, message: 'collegeId or userId is required' });
+  }
+
+  let college = null;
+  let user = null;
+  if (collegeId) {
+    college = await College.findById(collegeId);
+    if (!college) return res.status(404).json({ success: false, message: 'College not found' });
+  }
+  if (userId) {
+    user = await User.findById(userId).select('name email role collegeId');
+    if (!user) return res.status(404).json({ success: false, message: 'User not found' });
+  }
+
+  const normalizedCycle = normalizeBillingCycle(billingCycle) || 'monthly';
+  const durationMonths = Number(months) > 0 ? Number(months) : (CYCLE_MONTHS[normalizedCycle] || 1);
+  const start = startDate ? new Date(startDate) : new Date();
+  const end = endDate ? new Date(endDate) : new Date(start);
+  if (!endDate) end.setMonth(end.getMonth() + durationMonths);
+
+  if (collegeId) {
+    await Subscription.updateMany({ collegeId, status: 'active' }, { $set: { status: 'expired' } });
+  } else if (userId) {
+    await Subscription.updateMany({ userId, collegeId: null, status: 'active' }, { $set: { status: 'expired' } });
+  }
+
+  const plans = await getSubscriptionPlans({ includeInactive: true });
+  const planMeta = plans.find((p) => p.id === String(plan).toLowerCase());
+  const resolvedAmount = amount !== undefined && amount !== '' && Number.isFinite(Number(amount))
+    ? Number(amount)
+    : Number(planMeta?.pricing?.[normalizedCycle] ?? 0);
+
+  const sub = await Subscription.create({
+    collegeId: collegeId || null,
+    userId: userId || req.user?._id || null,
+    buyerName: user?.name || college?.name || req.user?.name || '',
+    buyerEmail: user?.email || college?.email || req.user?.email || '',
+    buyerRole: user?.role || (college ? 'college_admin' : ''),
+    plan,
+    amount: resolvedAmount,
+    currency: 'INR',
+    status: 'active',
+    billingCycle: normalizedCycle,
+    startDate: start,
+    endDate: end,
+    ownerGateway: true,
+    notes: notes ? String(notes).trim() : 'Granted by Super Admin',
   });
+
+  if (collegeId) {
+    await College.findByIdAndUpdate(collegeId, { plan, planExpiry: end }, { runValidators: false });
+  }
+
+  logAudit(req, 'payment', 'subscription', {
+    description: `Granted ${plan} subscription for ${college?.name || user?.email || 'account'}`,
+    metadata: { collegeId, userId, plan, billingCycle: normalizedCycle, amount: resolvedAmount },
+  });
+
+  emitDataChange(req, {
+    collegeId: collegeId ? String(collegeId) : undefined,
+    userIds: userId ? [String(userId)] : [],
+    roles: ['superadmin', 'super_admin', 'collegeAdmin', 'college_admin'],
+    resource: 'subscriptions',
+    action: 'created',
+    subscriptionId: String(sub._id),
+  });
+
+  res.status(201).json({ success: true, subscription: sub });
+});
+
+const updateSubscriptionStatus = asyncHandler(async (req, res) => {
+  const { id } = req.params;
+  const { status, extendMonths, plan } = req.body || {};
+  const sub = await Subscription.findById(id);
+  if (!sub) return res.status(404).json({ success: false, message: 'Subscription not found' });
+
+  if (status && ['active', 'cancelled', 'expired', 'created', 'failed'].includes(status)) {
+    sub.status = status;
+  }
+  if (plan && ['basic', 'pro', 'enterprise'].includes(plan)) {
+    sub.plan = plan;
+  }
+  if (Number(extendMonths) > 0) {
+    const baseDate = sub.endDate && new Date(sub.endDate) > new Date() ? new Date(sub.endDate) : new Date();
+    baseDate.setMonth(baseDate.getMonth() + Number(extendMonths));
+    sub.endDate = baseDate;
+    if (sub.status !== 'cancelled') sub.status = 'active';
+  }
+  await sub.save();
+
+  if (sub.collegeId && sub.status === 'active') {
+    await College.findByIdAndUpdate(
+      sub.collegeId,
+      { plan: sub.plan, planExpiry: sub.endDate },
+      { runValidators: false },
+    );
+  }
+
+  logAudit(req, 'update', 'subscription', {
+    description: `Updated subscription ${id} (status=${sub.status}, plan=${sub.plan})`,
+    metadata: { subscriptionId: id, status: sub.status, extendMonths, plan: sub.plan },
+  });
+
+  emitDataChange(req, {
+    collegeId: sub.collegeId ? String(sub.collegeId) : undefined,
+    userIds: sub.userId ? [String(sub.userId)] : [],
+    roles: ['superadmin', 'super_admin', 'collegeAdmin', 'college_admin'],
+    resource: 'subscriptions',
+    action: 'updated',
+    subscriptionId: String(sub._id),
+  });
+
+  res.json({ success: true, message: 'Subscription updated', subscription: sub });
+});
 
 const cancelSubscription = asyncHandler(async (req, res) => {
-    const { id } = req.params;
-    const sub = await Subscription.findById(id);
-    if (!sub) return res.status(404).json({ success: false, message: 'Subscription not found' });
-    sub.status = 'cancelled';
-    await sub.save();
-    logAudit(req, 'payment', 'subscription', { description: `Cancelled subscription for college`, metadata: { subscriptionId: id } });
-    res.json({ success: true, message: 'Subscription cancelled', subscription: sub });
+  const { id } = req.params;
+  const sub = await Subscription.findById(id);
+  if (!sub) return res.status(404).json({ success: false, message: 'Subscription not found' });
+  sub.status = 'cancelled';
+  await sub.save();
+
+  logAudit(req, 'payment', 'subscription', {
+    description: 'Cancelled subscription via Super Admin',
+    metadata: { subscriptionId: id, collegeId: sub.collegeId },
   });
+
+  emitDataChange(req, {
+    collegeId: sub.collegeId ? String(sub.collegeId) : undefined,
+    userIds: sub.userId ? [String(sub.userId)] : [],
+    roles: ['superadmin', 'super_admin', 'collegeAdmin', 'college_admin'],
+    resource: 'subscriptions',
+    action: 'cancelled',
+    subscriptionId: String(sub._id),
+  });
+
+  res.json({ success: true, message: 'Subscription cancelled', subscription: sub });
+});
 
 // ─────────────────────────────────────────────
 // ENHANCED AUDIT LOGS
@@ -1186,5 +1740,8 @@ module.exports = {
   getGlobalAnalytics, getSystemHealth, broadcastNotice, bulkToggleUsers,
   bulkDeleteDocuments, exportCollection, getCollectionStatsByCollege,
   importUsers, getCollegeDrillDown, getAllSubscriptions, createSubscription, cancelSubscription,
+  updateSubscriptionStatus, getOwnerSubscriptionPayments, getOwnerSubscriptionGateway,
+  saveOwnerSubscriptionGateway, verifyOwnerSubscriptionGateway, toggleOwnerSubscriptionGateway,
+  deleteOwnerSubscriptionGateway, getOwnerSubscriptionPlans, updateOwnerSubscriptionPlans,
   getEnhancedAuditLogs, exportUserData, deleteUserData,
 };

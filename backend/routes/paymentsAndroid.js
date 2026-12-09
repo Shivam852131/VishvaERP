@@ -836,87 +836,158 @@ adminPaymentsRouter.delete('/colleges/:id/config', asyncHandler(async (req, res)
 }));
 
 // ── 4. Subscription Singular Alias (/api/subscription) ──────────────────────
+// Routes ALL Android subscription purchases directly to the Platform Owner's
+// (Super Admin's) Razorpay account via subscriptionService + razorpayService.
 const subscriptionAliasRouter = express.Router();
-subscriptionAliasRouter.use(protect, requireCollegeAccess);
+const {
+  getSafePlatformGatewayStatus,
+} = require('../services/razorpayService');
+const {
+  getSubscriptionPlans,
+  resolveSubscriptionTarget,
+  serializeSubscription,
+  createSubscriptionOrderForUser,
+  verifyAndActivateSubscriptionPurchase,
+} = require('../services/subscriptionService');
 
-const PLAN_AMOUNTS_INR = { basic: 999, pro: 2999, enterprise: 9999 };
+subscriptionAliasRouter.get('/plans', asyncHandler(async (req, res) => {
+  const [plans, gateway] = await Promise.all([
+    getSubscriptionPlans({ includeInactive: false }),
+    getSafePlatformGatewayStatus(),
+  ]);
+  return res.json({
+    ok: true,
+    plans,
+    ownerGateway: {
+      configured: gateway.configured,
+      enabled: gateway.enabled,
+      status: gateway.status,
+      mode: gateway.mode,
+      accountLabel: gateway.accountLabel,
+      ownerName: gateway.ownerName,
+    },
+  });
+}));
+
+subscriptionAliasRouter.get('/gateway-status', asyncHandler(async (req, res) => {
+  const gateway = await getSafePlatformGatewayStatus();
+  return res.json({
+    ok: true,
+    gateway: {
+      configured: gateway.configured,
+      enabled: gateway.enabled,
+      status: gateway.status,
+      mode: gateway.mode,
+      accountLabel: gateway.accountLabel,
+      ownerName: gateway.ownerName,
+    },
+  });
+}));
+
+subscriptionAliasRouter.use(protect);
 
 subscriptionAliasRouter.get('/current', asyncHandler(async (req, res) => {
-  const cid = oid(req.collegeId || req.user.collegeId);
-  const sub = cid
-    ? await Subscription.findOne({ collegeId: cid, status: 'active' }).sort({ endDate: -1 }).lean()
-    : null;
-  return res.json(sub || null);
+  const target = resolveSubscriptionTarget(req);
+  let sub = await Subscription.findOne({
+    ...target.ownerFilter,
+    status: 'active',
+  }).sort({ endDate: -1 }).lean();
+
+  if (!sub && target.collegeId) {
+    const col = await College.findById(target.collegeId).select('plan planExpiry').lean();
+    if (col?.planExpiry && new Date(col.planExpiry) > new Date()) {
+      sub = {
+        id: null,
+        collegeId: target.collegeId,
+        plan: col.plan || 'basic',
+        status: 'active',
+        endDate: col.planExpiry,
+        billingCycle: 'monthly',
+        amount: 0,
+        ownerGateway: true,
+      };
+    }
+  }
+  return res.json(sub ? serializeSubscription(sub) : null);
 }));
 
-subscriptionAliasRouter.post('/create-order', authorize('college_admin', 'super_admin'), asyncHandler(async (req, res) => {
-  const { plan } = req.body || {};
-  const amountInr = PLAN_AMOUNTS_INR[plan];
-  if (!amountInr) return sendErr(res, req, 'Invalid plan', 400);
-
-  let platformCfg;
-  try {
-    platformCfg = getPlatformRazorpayConfig();
-  } catch (err) {
-    return sendErr(res, req, err.message, err.statusCode || 503);
-  }
-
-  let order;
-  if (process.env.NODE_ENV === 'test' && process.env.ENABLE_LIVE_RAZORPAY_IN_TEST !== 'true') {
-    order = { id: `order_sub_test_${Date.now()}`, amount: amountInr * 100, currency: 'INR' };
-  } else {
-    const Razorpay = require('razorpay');
-    const rzp = new Razorpay({ key_id: platformCfg.keyId, key_secret: platformCfg.keySecret });
-    order = await rzp.orders.create({
-      amount: amountInr * 100,
-      currency: 'INR',
-      receipt: `sub_${String(req.user._id).slice(-8)}_${Date.now()}`,
-      notes: { plan, userId: String(req.user._id), purpose: 'erp_subscription' },
-    });
-  }
+subscriptionAliasRouter.get('/payments', asyncHandler(async (req, res) => {
+  const target = resolveSubscriptionTarget(req);
+  const Payment = require('../models/Payment');
+  const rows = await Payment.find({
+    ...target.ownerFilter,
+    type: 'subscription',
+  }).sort({ createdAt: -1 }).limit(30).lean();
 
   return res.json({
-    orderId: order.id,
-    amount: order.amount,
-    currency: order.currency || 'INR',
-    keyId: platformCfg.keyId,
+    ok: true,
+    payments: rows.map((p) => ({
+      id: String(p._id),
+      plan: p.metadata?.plan || 'subscription',
+      billingCycle: p.metadata?.billingCycle || 'monthly',
+      amount: p.amount,
+      currency: p.currency || 'INR',
+      status: p.status === 'captured' ? 'success' : p.status,
+      paymentId: p.razorpayPaymentId || p.receiptNo || String(p._id),
+      receiptNo: p.receiptNo || null,
+      ownerAccountLabel: p.metadata?.ownerAccountLabel || 'Vishva ERP Owner Account',
+      date: p.createdAt,
+    })),
   });
 }));
 
-subscriptionAliasRouter.post('/verify', authorize('college_admin', 'super_admin'), asyncHandler(async (req, res) => {
-  const { plan, razorpayPaymentId, razorpayOrderId, razorpaySignature } = req.body || {};
-  const amountInr = PLAN_AMOUNTS_INR[plan];
-  if (!amountInr) return sendErr(res, req, 'Invalid plan', 400);
-
-  let platformCfg;
-  try {
-    platformCfg = getPlatformRazorpayConfig();
-  } catch (err) {
-    return sendErr(res, req, err.message, err.statusCode || 503);
-  }
-
-  const valid = verifyRazorpaySignature(razorpayOrderId, razorpayPaymentId, razorpaySignature, platformCfg.keySecret);
-  if (!valid) return sendErr(res, req, 'Payment signature verification failed.', 403);
-
-  const collegeId = oid(req.collegeId || req.user.collegeId);
-  const now = new Date();
-  const end = new Date(now);
-  end.setMonth(end.getMonth() + 1);
-
-  await Subscription.updateMany({ collegeId, status: 'active' }, { $set: { status: 'expired' } });
-  const sub = await Subscription.create({
+subscriptionAliasRouter.post('/create-order', asyncHandler(async (req, res) => {
+  const { plan, billingCycle = 'monthly', collegeId } = req.body || {};
+  const result = await createSubscriptionOrderForUser(req, {
+    planId: plan,
+    billingCycle,
     collegeId,
-    plan,
-    amount: amountInr,
-    status: 'active',
-    startDate: now,
-    endDate: end,
-    billingCycle: 'monthly',
+  });
+
+  return res.json({
+    ok: true,
+    orderId: result.order.id,
+    amount: result.amountInPaise,
+    amountInr: result.amount,
+    currency: result.order.currency || 'INR',
+    keyId: result.config.keyId,
+    key: result.config.keyId,
+    subscriptionId: String(result.subscription._id),
+    plan: result.plan.id,
+    billingCycle: result.billingCycle,
+    mode: result.config.mode,
+    ownerAccount: {
+      label: result.config.accountLabel,
+      name: result.config.ownerName,
+    },
+    prefill: {
+      name: req.user?.name || '',
+      email: req.user?.email || '',
+      contact: req.user?.phone || '',
+    },
+  });
+}));
+
+subscriptionAliasRouter.post('/verify', asyncHandler(async (req, res) => {
+  const body = req.body || {};
+  const razorpayOrderId = body.razorpayOrderId || body.razorpay_order_id;
+  const razorpayPaymentId = body.razorpayPaymentId || body.razorpay_payment_id;
+  const razorpaySignature = body.razorpaySignature || body.razorpay_signature;
+
+  const result = await verifyAndActivateSubscriptionPurchase(req, {
+    subscriptionId: body.subscriptionId,
     razorpayOrderId,
     razorpayPaymentId,
+    razorpaySignature,
+    plan: body.plan,
+    billingCycle: body.billingCycle,
   });
-  await College.findByIdAndUpdate(collegeId, { plan, planExpiry: end });
-  return res.json({ ok: true, subscription: sub });
+
+  return res.json({
+    ok: true,
+    alreadyProcessed: Boolean(result.alreadyProcessed),
+    subscription: result.subscription,
+  });
 }));
 
 module.exports = {
