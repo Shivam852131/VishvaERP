@@ -53,7 +53,7 @@
     "react-native-nitro-image": "0.15.1",
     "react-native-nitro-modules": "0.36.5",
     "react-native-orientation-locker": "https://github.com/jitsi/react-native-orientation-locker.git#fe095651d819cf134624f786b61fc8667862178a",
-    "react-native-pager-view": "6.8.1",
+    "react-native-pager-view": "10.0.4",
     "react-native-performance": "5.1.2",
     "react-native-qrcode-svg": "6.3.21",
     "react-native-reanimated": "4.1.1",
