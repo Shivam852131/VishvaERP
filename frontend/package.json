@@ -23,7 +23,7 @@
     "@amplitude/analytics-react-native": "1.4.13",
     "@giphy/react-native-sdk": "5.0.1",
     "@gorhom/bottom-sheet": "5.2.14",
-    "@jitsi/react-native-sdk": "12.1.5",
+    "@jitsi/react-native-sdk": "13.4.3",
     "@react-native-async-storage/async-storage": "2.2.0",
     "@react-native-clipboard/clipboard": "1.14.3",
     "@react-native-community/geolocation": "3.4.0",
