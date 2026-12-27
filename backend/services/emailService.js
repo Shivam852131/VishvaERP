@@ -191,25 +191,32 @@ async function sendOtpEmail(email, otpCode, { purpose = 'login', name } = {}) {
   const rapidConfigured = isRapidApiEmailOtpConfigured();
   const provider = String(process.env.EMAIL_OTP_PROVIDER || '').trim().toLowerCase();
 
+  // `smtp` reports what happened to the SMTP leg so failures can be
+  // diagnosed from the API response/logs without exposing any secrets:
+  //   ok | failed | unconfigured | pinned (EMAIL_OTP_PROVIDER=rapidapi)
   if (provider === 'rapidapi') {
     if (!rapidConfigured) {
       return {
         success: false,
         skipped: true,
         provider: 'none',
+        smtp: 'pinned',
         message: 'RapidAPI Email OTP is not configured. Set RAPIDAPI_EMAIL_OTP_KEY (or RAPIDAPI_KEY).',
       };
     }
-    return sendRapidApiOtp(normalizedEmail, otpCode);
+    const pinned = await sendRapidApiOtp(normalizedEmail, otpCode);
+    return { ...pinned, smtp: 'pinned' };
   }
 
   const result = await sendOTP(normalizedEmail, otpCode, { purpose, name });
-  if (result.success) return { ...result, provider: 'smtp' };
-  if (!rapidConfigured) return { ...result, provider: result.skipped ? 'none' : 'smtp' };
+  if (result.success) return { ...result, provider: 'smtp', smtp: 'ok' };
+  const smtpStatus = result.skipped ? 'unconfigured' : 'failed';
+  if (!rapidConfigured) {
+    return { ...result, provider: result.skipped ? 'none' : 'smtp', smtp: smtpStatus };
+  }
 
   const fallback = await sendRapidApiOtp(normalizedEmail, otpCode);
-  if (fallback.success) return { ...fallback, provider: 'rapidapi' };
-  return { ...fallback, provider: 'rapidapi' };
+  return { ...fallback, provider: 'rapidapi', smtp: smtpStatus };
 }
 
 /**
@@ -312,6 +319,8 @@ async function sendMail({ to, subject, html, text }) {
     await transport.sendMail({ from, to, subject, html, text });
     return { success: true, messageId: null };
   } catch (error) {
+    // Surface SMTP failures in Render logs - they used to vanish silently.
+    logger.warn('SMTP send failed', { host: process.env.EMAIL_HOST || process.env.SMTP_HOST, error: error.message });
     return {
       success: false,
       skipped: false,

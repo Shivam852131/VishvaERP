@@ -14,7 +14,6 @@ const {
   sendWelcomeEmail,
   sendOtpEmail,
   verifyEmailOtpCode,
-  isRapidApiEmailOtpConfigured,
   RAPIDAPI_OTP_MARKER,
 } = require('../services/emailService');
 const { sendWhatsApp } = require('../services/whatsappService');
@@ -541,7 +540,22 @@ const sendOTPHandler = asyncHandler(async (req, res) => {
         otp: process.env.NODE_ENV === 'development' ? otpCode : undefined,
       });
     }
-    return res.status(502).json({ success: false, message: 'Could not send OTP email. Please try again shortly.' });
+    // `smtp`/`provider` identify which leg failed (safe: no secrets) so the
+    // 502 is diagnosable from the client instead of only from server logs.
+    return res.status(502).json({
+      success: false,
+      message: 'Could not send OTP email. Please try again shortly.',
+      provider: result.provider || 'none',
+      smtp: result.smtp || 'unknown',
+      // Coarse failure hint only (e.g. "HTTP 535", "Connection timeout").
+      // Emails/IPs are stripped and it is truncated, so no credentials, the
+      // SMTP account or the RapidAPI key can ever leak to an unauthenticated
+      // caller. Full detail stays in the server logs.
+      detail: String(result.error || result.message || '')
+        .replace(/[\w.+-]+@[\w-]+\.[\w.-]+/g, '[email]')
+        .replace(/\b\d{1,3}(?:\.\d{1,3}){3}\b/g, '[ip]')
+        .slice(0, 160) || undefined,
+    });
   }
 
   if (result.provider === 'rapidapi') {

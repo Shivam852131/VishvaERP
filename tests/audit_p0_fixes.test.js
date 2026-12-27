@@ -379,7 +379,13 @@ async function main() {
 
       const authSrc = fs.readFileSync(path.join(ROOT, 'backend/controllers/authController.js'), 'utf8');
       assert(authSrc.includes('RAPIDAPI_OTP_MARKER'));
-      assert(authSrc.includes('if (!result.success && isRapidApiEmailOtpConfigured())'));
+      // The controller must delegate provider selection to the shared helper
+      // (sendOtpEmail) instead of inlining SMTP/RapidAPI branching, and must
+      // use the shared constant-time/attempt-counting verifier.
+      assert(authSrc.includes('sendOtpEmail('), 'controller must use the shared sender');
+      assert(authSrc.includes('verifyEmailOtpCode('), 'controller must use the shared verifier');
+      assert(!/isRapidApiEmailOtpConfigured\(\)/.test(authSrc), 'controller must not branch on provider config itself');
+      assert(!/sendRapidApiOtp\(/.test(authSrc) && !/verifyRapidApiOtp\(/.test(authSrc), 'controller must not call the provider directly');
       assert(fs.readFileSync(path.join(ROOT, 'backend/services/emailService.js'), 'utf8').includes('connectionTimeout: 10000'));
       assert(!/x-rapidapi-key['"]?\s*:\s*['"][A-Za-z0-9]{16,}/i.test(fs.readFileSync(path.join(ROOT, 'backend/services/emailService.js'), 'utf8')));
     } finally {
