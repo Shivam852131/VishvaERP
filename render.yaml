@@ -65,6 +65,24 @@ services:
         sync: false
       - key: LOG_LEVEL
         value: info
+      # SMTP is the primary email path (sendOtpEmail tries SMTP first, then
+      # falls back to RapidAPI). Enter EMAIL_USER/EMAIL_PASS in the dashboard:
+      # Gmail -> myaccount.google.com -> Security -> 2-Step Verification ->
+      # App passwords (a 16-char app password, NOT your login password).
+      - key: EMAIL_HOST
+        value: smtp.gmail.com
+      - key: EMAIL_PORT
+        value: "587"
+      - key: EMAIL_USER
+        sync: false
+      - key: EMAIL_PASS
+        sync: false
+      - key: EMAIL_FROM
+        sync: false
+      # RapidAPI Email OTP fallback (used if SMTP fails/unconfigured; pinned
+      # first only when EMAIL_OTP_PROVIDER=rapidapi).
+      - key: EMAIL_OTP_PROVIDER
+        sync: false
       - key: RAPIDAPI_EMAIL_OTP_KEY
         sync: false
       - key: RAPIDAPI_EMAIL_OTP_HOST
