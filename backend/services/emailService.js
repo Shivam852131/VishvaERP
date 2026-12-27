@@ -209,16 +209,16 @@ async function sendOtpEmail(email, otpCode, { purpose = 'login', name } = {}) {
   }
 
   const result = await sendOTP(normalizedEmail, otpCode, { purpose, name });
-  if (result.success) return { ...result, provider: 'smtp', smtp: 'ok' };
+  if (result.success) return { ...result, provider: result.provider || 'smtp', smtp: 'ok' };
   const smtpStatus = result.skipped ? 'unconfigured' : 'failed';
   if (!rapidConfigured) {
-    return { ...result, provider: result.skipped ? 'none' : 'smtp', smtp: smtpStatus };
+    return { ...result, provider: result.provider || (result.skipped ? 'none' : 'smtp'), smtp: smtpStatus };
   }
 
   const fallback = await sendRapidApiOtp(normalizedEmail, otpCode);
-  // Keep the SMTP error alongside the fallback's: when both legs fail, the
-  // caller needs the SMTP reason (auth vs connectivity) - the fallback error
-  // alone would mask it.
+  // Keep the primary error alongside the fallback's: when both legs fail, the
+  // caller needs the primary reason (auth vs connectivity) - the fallback
+  // error alone would mask it.
   return {
     ...fallback,
     provider: 'rapidapi',
@@ -276,6 +276,110 @@ function escapeHtml(value) {
     .replace(/'/g, '&#39;');
 }
 
+// ---------------------------------------------------------------------------
+// Resend REST transport (HTTPS / port 443).
+//
+// Render's free plan blocks outbound SMTP (ports 25/465/587), so SMTP cannot
+// work there. Resend's REST API runs over plain HTTPS, which is never blocked,
+// and a plain fetch keeps us at zero new npm dependencies. When RESEND_API_KEY
+// is absent this returns skipped:true and the caller falls through to SMTP,
+// which still works on a paid plan - so the two paths coexist.
+// ---------------------------------------------------------------------------
+const RESEND_API_URL = 'https://api.resend.com/emails';
+const RESEND_TIMEOUT_MS = 15000;
+
+function getResendApiKey() {
+  return String(process.env.RESEND_API_KEY || '').trim();
+}
+
+function isResendConfigured() {
+  return Boolean(getResendApiKey());
+}
+
+function parseEmailAddress(value) {
+  const raw = String(value || '').trim();
+  if (!raw) return null;
+  // Match "Display Name <user@host>" and capture BOTH parts. The display
+  // name must be preserved (e.g. EMAIL_FROM="VishvaERP <noreply@x>") or the
+  // from-header silently degrades to a bare address.
+  const angle = raw.match(/^(.*?)<\s*([^<>]+?)\s*>$/);
+  const addr = (angle ? angle[2] : raw).trim();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(addr)) return null;
+  const displayName = (angle ? angle[1] : '').trim().replace(/^"|"$/g, '').slice(0, 120);
+  return displayName ? { name: displayName, email: addr } : { name: undefined, email: addr };
+}
+
+function getResendFrom() {
+  const configured = process.env.EMAIL_FROM || process.env.EMAIL_RESEND_FROM || '';
+  if (configured.trim()) return configured.trim();
+  const user = process.env.EMAIL_USER || process.env.RESEND_FROM_EMAIL || '';
+  return user ? `"VishvaERP" <${user.trim()}>` : '"VishvaERP" <onboarding@resend.dev>';
+}
+
+/**
+ * Send an email through the Resend REST API.
+ *
+ * @returns {Promise<{success: boolean, skipped: boolean, messageId?: string,
+ *   message?: string, error?: string}>} skipped:true means "not configured,
+ *   try the next transport" - never an error.
+ */
+async function sendViaResend({ to, from, subject, html, text }) {
+  const apiKey = getResendApiKey();
+  if (!apiKey) {
+    return { success: false, skipped: true, message: 'Resend is not configured. Set RESEND_API_KEY.' };
+  }
+
+  const recipient = parseEmailAddress(to);
+  if (!recipient) {
+    return { success: false, skipped: false, message: 'A valid recipient email address is required.' };
+  }
+
+  const sender = parseEmailAddress(from) || { email: 'onboarding@resend.dev' };
+  const payload = {
+    from: sender.name ? `${sender.name} <${sender.email}>` : sender.email,
+    to: [recipient.name ? `${recipient.name} <${recipient.email}>` : recipient.email],
+    subject: String(subject || '').replace(/[\r\n]+/g, ' ').slice(0, 200),
+  };
+  if (text) payload.text = String(text);
+  if (html) payload.html = String(html);
+
+  try {
+    const res = await fetch(RESEND_API_URL, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(RESEND_TIMEOUT_MS),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok) {
+      return { success: true, skipped: false, messageId: data?.id || null };
+    }
+    // Resend returns a coarse message ("validation error", "rate limit
+    // exceeded"); it never includes the API key, but we still log without the
+    // key and truncate so nothing unexpected reaches the client.
+    const detail = String(data?.message || data?.name || '').slice(0, 200);
+    logger.warn('Resend send failed', { status: res.status, detail });
+    return {
+      success: false,
+      skipped: false,
+      message: 'Email delivery failed via Resend.',
+      httpStatus: res.status,
+      error: detail || `HTTP ${res.status}`,
+    };
+  } catch (error) {
+    logger.warn('Resend send request error', { error: error.message });
+    return {
+      success: false,
+      skipped: false,
+      message: 'Email delivery request to Resend failed.',
+      error: error.message,
+    };
+  }
+}
+
 function safeHref(url) {
   const s = String(url ?? '').trim();
   if (/^https?:\/\//i.test(s)) return escapeHtml(s);
@@ -308,7 +412,7 @@ function initTransporter() {
 }
 
 function isEmailConfigured() {
-  return Boolean(initTransporter());
+  return isResendConfigured() || Boolean(initTransporter());
 }
 
 function isEmailOtpConfigured() {
@@ -316,16 +420,46 @@ function isEmailOtpConfigured() {
 }
 
 async function sendMail({ to, subject, html, text }) {
-  const transport = initTransporter();
-  if (!transport) {
-    return { success: false, skipped: true, message: 'Email is not configured. Set EMAIL_HOST, EMAIL_USER, and EMAIL_PASS.' };
+  const from = process.env.EMAIL_FROM || `"VishvaERP" <${process.env.EMAIL_USER}>`;
+  let resendFailure = null;
+
+  // Primary: Resend REST API over HTTPS. Works on Render's free plan, where
+  // outbound SMTP (25/465/587) is blocked by the platform firewall.
+  if (isResendConfigured()) {
+    const viaResend = await sendViaResend({ to, from, subject, html, text });
+    if (viaResend.success) return { success: true, messageId: viaResend.messageId || null, provider: 'resend' };
+    if (!viaResend.skipped) {
+      logger.warn('Resend delivery failed, falling back to SMTP', { error: viaResend.error || viaResend.message });
+      // Remember the reason so it survives if the SMTP fallback also fails -
+      // otherwise a 4xx/5xx from Resend would be masked by SMTP's error.
+      resendFailure = { httpStatus: viaResend.httpStatus, error: viaResend.error };
+    }
   }
 
-  const from = process.env.EMAIL_FROM || `"VishvaERP" <${process.env.EMAIL_USER}>`;
+  // Fallback: SMTP (nodemailer). Unconfigured on the free plan (skipped), but
+  // active on a paid plan - so upgrading Render later needs no code change.
+  const transport = initTransporter();
+  if (!transport) {
+    if (isResendConfigured()) {
+      return {
+        success: false,
+        skipped: false,
+        message: 'Email delivery failed.',
+        provider: 'resend',
+        httpStatus: resendFailure?.httpStatus,
+        error: resendFailure?.error,
+      };
+    }
+    return {
+      success: false,
+      skipped: true,
+      message: 'Email is not configured. Set RESEND_API_KEY (preferred), or EMAIL_HOST, EMAIL_USER, and EMAIL_PASS.',
+    };
+  }
 
   try {
     await transport.sendMail({ from, to, subject, html, text });
-    return { success: true, messageId: null };
+    return { success: true, messageId: null, provider: 'smtp' };
   } catch (error) {
     // Surface SMTP failures in Render logs - they used to vanish silently.
     logger.warn('SMTP send failed', { host: process.env.EMAIL_HOST || process.env.SMTP_HOST, error: error.message });
@@ -333,7 +467,11 @@ async function sendMail({ to, subject, html, text }) {
       success: false,
       skipped: false,
       message: 'Email delivery failed. Check SMTP configuration.',
-      error: error.message,
+      provider: 'smtp',
+      // Prefer Resend's HTTP status when it is the configured primary and
+      // SMTP (blocked on the free plan) merely confirmed the outage.
+      httpStatus: resendFailure?.httpStatus,
+      error: resendFailure?.error || error.message,
     };
   }
 }
@@ -461,6 +599,9 @@ module.exports = {
   getRapidApiEmailOtpConfig,
   sendRapidApiOtp,
   verifyRapidApiOtp,
+  isResendConfigured,
+  getResendApiKey,
+  sendViaResend,
   sendOtpEmail,
   verifyEmailOtpCode,
   sendMail,

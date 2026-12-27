@@ -65,10 +65,16 @@ services:
         sync: false
       - key: LOG_LEVEL
         value: info
-      # SMTP is the primary email path (sendOtpEmail tries SMTP first, then
-      # falls back to RapidAPI). Enter EMAIL_USER/EMAIL_PASS in the dashboard:
-      # Gmail -> myaccount.google.com -> Security -> 2-Step Verification ->
-      # App passwords (a 16-char app password, NOT your login password).
+      # Email transport order: Resend REST API (HTTPS/443) -> SMTP -> RapidAPI.
+      # Render's FREE plan blocks outbound SMTP ports 25/465/587, so Resend is
+      # the only leg that works there. Set RESEND_API_KEY in the dashboard:
+      # resend.com -> API Keys -> create (free tier: 100 emails/day).
+      - key: RESEND_API_KEY
+        sync: false
+      # SMTP works only on a paid Render plan; kept as an automatic fallback
+      # so upgrading later needs no code change. Gmail -> myaccount.google.com
+      # -> Security -> 2-Step Verification -> App passwords (16-char, not your
+      # login password).
       - key: EMAIL_HOST
         value: smtp.gmail.com
       - key: EMAIL_PORT
@@ -79,7 +85,7 @@ services:
         sync: false
       - key: EMAIL_FROM
         sync: false
-      # RapidAPI Email OTP fallback (used if SMTP fails/unconfigured; pinned
+      # RapidAPI Email OTP fallback (used if the legs above fail; pinned
       # first only when EMAIL_OTP_PROVIDER=rapidapi).
       - key: EMAIL_OTP_PROVIDER
         sync: false
