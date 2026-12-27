@@ -24,6 +24,17 @@ const { OAuth2Client } = require('google-auth-library');
 const crypto = require('crypto');
 const googleClient = new OAuth2Client();
 
+// Redacts emails/IPs and truncates provider/SMTP error text before it can be
+// echoed in an API response. Full detail is only ever written to server logs.
+function sanitizeErr(value) {
+  const text = String(value || '')
+    .replace(/[\w.+-]+@[\w-]+\.[\w.-]+/g, '[email]')
+    .replace(/\b\d{1,3}(?:\.\d{1,3}){3}\b/g, '[ip]')
+    .slice(0, 160)
+    .trim();
+  return text || undefined;
+}
+
 // Accepted Google OAuth client IDs. Configure GOOGLE_CLIENT_ID (single) or
 // GOOGLE_CLIENT_IDS (comma-separated) on the server. Falls back to the client ID
 // shipped with the frontend so Google sign-in works even before the env var is set.
@@ -547,14 +558,12 @@ const sendOTPHandler = asyncHandler(async (req, res) => {
       message: 'Could not send OTP email. Please try again shortly.',
       provider: result.provider || 'none',
       smtp: result.smtp || 'unknown',
-      // Coarse failure hint only (e.g. "HTTP 535", "Connection timeout").
-      // Emails/IPs are stripped and it is truncated, so no credentials, the
+      // Coarse failure hints (e.g. "HTTP 535", "Connection timeout").
+      // Emails/IPs are stripped and they are truncated, so no credentials,
       // SMTP account or the RapidAPI key can ever leak to an unauthenticated
       // caller. Full detail stays in the server logs.
-      detail: String(result.error || result.message || '')
-        .replace(/[\w.+-]+@[\w-]+\.[\w.-]+/g, '[email]')
-        .replace(/\b\d{1,3}(?:\.\d{1,3}){3}\b/g, '[ip]')
-        .slice(0, 160) || undefined,
+      detail: sanitizeErr(result.error || result.message),
+      smtpDetail: sanitizeErr(result.smtpDetail),
     });
   }
 

@@ -216,7 +216,15 @@ async function sendOtpEmail(email, otpCode, { purpose = 'login', name } = {}) {
   }
 
   const fallback = await sendRapidApiOtp(normalizedEmail, otpCode);
-  return { ...fallback, provider: 'rapidapi', smtp: smtpStatus };
+  // Keep the SMTP error alongside the fallback's: when both legs fail, the
+  // caller needs the SMTP reason (auth vs connectivity) - the fallback error
+  // alone would mask it.
+  return {
+    ...fallback,
+    provider: 'rapidapi',
+    smtp: smtpStatus,
+    smtpDetail: result.skipped ? undefined : String(result.error || result.message || '').slice(0, 160),
+  };
 }
 
 /**
