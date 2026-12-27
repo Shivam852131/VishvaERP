@@ -346,6 +346,43 @@ async function main() {
       } finally { restore(); }
     });
 
+    await run('Resend never uses an unverifiable freemail sender (gmail/yahoo/...)', async () => {
+      // Regression: sendMail used to build the from-header from EMAIL_USER,
+      // which is a Gmail address here. Resend rejected every send with
+      // "The gmail.com domain is not verified".
+      process.env.RESEND_API_KEY = 're_test_key_never_real';
+      delete process.env.EMAIL_FROM;
+      process.env.EMAIL_USER = 'shivamkumar32880@gmail.com';
+      const { calls, restore } = stubFetch([{ match: '/emails', respond: { ok: true, status: 200, json: async () => ({ id: 'm' }) } }]);
+      try {
+        const result = await emailService.sendMail({ to: 'user@example.com', subject: 'Hi', html: '<p>x</p>' });
+        assert.strictEqual(result.success, true);
+        const from = String(calls[0].body.from);
+        assert(!from.includes('gmail.com'), `Resend must not send as gmail.com, got: ${from}`);
+        assert(from.includes('onboarding@resend.dev'), `expected Resend's verified sender, got: ${from}`);
+      } finally { restore(); }
+    });
+
+    await run('an explicitly configured non-gmail sender is honoured by Resend', async () => {
+      process.env.RESEND_API_KEY = 're_test_key_never_real';
+      process.env.EMAIL_FROM = 'VishvaERP <noreply@vishvaerp.com>';
+      const { calls, restore } = stubFetch([{ match: '/emails', respond: { ok: true, status: 200, json: async () => ({ id: 'm' }) } }]);
+      try {
+        await emailService.sendMail({ to: 'user@example.com', subject: 'Hi', html: '<p>x</p>' });
+        assert.strictEqual(String(calls[0].body.from).replace(/^"|"$/g, ''), 'VishvaERP <noreply@vishvaerp.com>');
+      } finally { restore(); }
+    });
+
+    await run('a gmail EMAIL_FROM is also rejected for Resend (never silently sent)', async () => {
+      process.env.RESEND_API_KEY = 're_test_key_never_real';
+      process.env.EMAIL_FROM = '"VishvaERP" <someone@gmail.com>';
+      const { calls, restore } = stubFetch([{ match: '/emails', respond: { ok: true, status: 200, json: async () => ({ id: 'm' }) } }]);
+      try {
+        await emailService.sendMail({ to: 'user@example.com', subject: 'Hi', html: '<p>x</p>' });
+        assert(!String(calls[0].body.from).includes('gmail.com'), 'gmail.com must never reach Resend');
+      } finally { restore(); }
+    });
+
     await run('Resend is declared in render.yaml and .env.example', () => {
       const render = fs.readFileSync(path.join(ROOT, 'render.yaml'), 'utf8');
       assert(render.includes('RESEND_API_KEY'), 'render.yaml must declare RESEND_API_KEY');

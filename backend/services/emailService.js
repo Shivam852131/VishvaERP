@@ -309,11 +309,38 @@ function parseEmailAddress(value) {
   return displayName ? { name: displayName, email: addr } : { name: undefined, email: addr };
 }
 
+const FREE_MAIL_DOMAINS = new Set([
+  'gmail.com', 'googlemail.com', 'yahoo.com', 'yahoo.co.in', 'yahoo.co.uk',
+  'outlook.com', 'hotmail.com', 'hotmail.co.in', 'live.com', 'msn.com',
+  'icloud.com', 'me.com', 'aol.com', 'proton.me', 'protonmail.com',
+  'zoho.com', 'gmx.com', 'gmx.net', 'mail.com', 'yandex.com',
+  'rediffmail.com', 'qq.com', '163.com', '126.com', 'mail.ru', 'inbox.com',
+]);
+
+/**
+ * Resend rejects any sender domain that is not verified in the dashboard, and
+ * consumer mail domains (gmail.com, yahoo.com, ...) can never be verified.
+ * SMTP has no such restriction (Gmail relays its own address), so EMAIL_USER
+ * is fine for nodemailer but must NOT leak into the Resend from-header -
+ * otherwise every send bounces with "domain is not verified".
+ */
+function isResendVerifiableSender(address) {
+  const parsed = parseEmailAddress(address);
+  if (!parsed) return false;
+  const domain = parsed.email.split('@')[1].toLowerCase();
+  return !FREE_MAIL_DOMAINS.has(domain);
+}
+
 function getResendFrom() {
   const configured = process.env.EMAIL_FROM || process.env.EMAIL_RESEND_FROM || '';
-  if (configured.trim()) return configured.trim();
+  if (configured.trim() && isResendVerifiableSender(configured)) return configured.trim();
   const user = process.env.EMAIL_USER || process.env.RESEND_FROM_EMAIL || '';
-  return user ? `"VishvaERP" <${user.trim()}>` : '"VishvaERP" <onboarding@resend.dev>';
+  if (user.trim() && isResendVerifiableSender(user)) {
+    return `"VishvaERP" <${user.trim()}>`;
+  }
+  // Resend's built-in verified sender: works with zero domain setup. Emails
+  // may land in spam until a custom domain is added, but they are delivered.
+  return '"VishvaERP" <onboarding@resend.dev>';
 }
 
 /**
@@ -420,13 +447,17 @@ function isEmailOtpConfigured() {
 }
 
 async function sendMail({ to, subject, html, text }) {
-  const from = process.env.EMAIL_FROM || `"VishvaERP" <${process.env.EMAIL_USER}>`;
+  // Per-transport senders: SMTP may relay Gmail's own address, but Resend
+  // rejects any domain not verified in its dashboard - so the two paths must
+  // not share a from-header.
+  const smtpFrom = process.env.EMAIL_FROM || `"VishvaERP" <${process.env.EMAIL_USER}>`;
+  const resendFrom = getResendFrom();
   let resendFailure = null;
 
   // Primary: Resend REST API over HTTPS. Works on Render's free plan, where
   // outbound SMTP (25/465/587) is blocked by the platform firewall.
   if (isResendConfigured()) {
-    const viaResend = await sendViaResend({ to, from, subject, html, text });
+    const viaResend = await sendViaResend({ to, from: resendFrom, subject, html, text });
     if (viaResend.success) return { success: true, messageId: viaResend.messageId || null, provider: 'resend' };
     if (!viaResend.skipped) {
       logger.warn('Resend delivery failed, falling back to SMTP', { error: viaResend.error || viaResend.message });
@@ -458,7 +489,7 @@ async function sendMail({ to, subject, html, text }) {
   }
 
   try {
-    await transport.sendMail({ from, to, subject, html, text });
+    await transport.sendMail({ from: smtpFrom, to, subject, html, text });
     return { success: true, messageId: null, provider: 'smtp' };
   } catch (error) {
     // Surface SMTP failures in Render logs - they used to vanish silently.
