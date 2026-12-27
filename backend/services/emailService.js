@@ -1,5 +1,9 @@
 const nodemailer = require('nodemailer');
+const crypto = require('crypto');
 const { logger } = require('../config/logger');
+
+const RAPIDAPI_OTP_MARKER = '__RAPIDAPI__';
+const MAX_OTP_ATTEMPTS = 5;
 
 let transporter = null;
 const DEFAULT_RAPIDAPI_OTP_HOST = 'email-otp-provider.p.rapidapi.com';
@@ -167,6 +171,87 @@ async function verifyRapidApiOtp(email, otp) {
   return { success: false, providerError: false, provider: 'rapidapi', message: 'Invalid OTP' };
 }
 
+/**
+ * Send a one-time code to an email address.
+ *
+ * Provider selection:
+ *  - EMAIL_OTP_PROVIDER=rapidapi pins the RapidAPI Email OTP provider (the
+ *    RapidAPI Hub "Email OTP provider" API). No SMTP is attempted, so the
+ *    request never hangs on a slow/blocked SMTP server.
+ *  - otherwise SMTP (nodemailer) is tried first and RapidAPI is the fallback
+ *    when SMTP is unconfigured or the delivery fails (e.g. a Render SMTP
+ *    timeout), mirroring /api/auth/send-otp.
+ */
+async function sendOtpEmail(email, otpCode, { purpose = 'login', name } = {}) {
+  const normalizedEmail = String(email || '').trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(normalizedEmail)) {
+    return { success: false, skipped: true, provider: 'none', message: 'A valid email address is required.' };
+  }
+
+  const rapidConfigured = isRapidApiEmailOtpConfigured();
+  const provider = String(process.env.EMAIL_OTP_PROVIDER || '').trim().toLowerCase();
+
+  if (provider === 'rapidapi') {
+    if (!rapidConfigured) {
+      return {
+        success: false,
+        skipped: true,
+        provider: 'none',
+        message: 'RapidAPI Email OTP is not configured. Set RAPIDAPI_EMAIL_OTP_KEY (or RAPIDAPI_KEY).',
+      };
+    }
+    return sendRapidApiOtp(normalizedEmail, otpCode);
+  }
+
+  const result = await sendOTP(normalizedEmail, otpCode, { purpose, name });
+  if (result.success) return { ...result, provider: 'smtp' };
+  if (!rapidConfigured) return { ...result, provider: result.skipped ? 'none' : 'smtp' };
+
+  const fallback = await sendRapidApiOtp(normalizedEmail, otpCode);
+  if (fallback.success) return { ...fallback, provider: 'rapidapi' };
+  return { ...fallback, provider: 'rapidapi' };
+}
+
+/**
+ * Constant-time check of a stored OTP record.
+ *
+ * The email channel can either hold the real code (SMTP path) or the
+ * RAPIDAPI_OTP_MARKER (the provider verified it server-side), in which case
+ * the provider is asked. Both paths share the attempt counter and the
+ * provider-outcome distinction (502 vs 400) so the controller stays simple.
+ *
+ * @returns {Promise<{ok: boolean, status: number, message: string}>}
+ */
+async function verifyEmailOtpCode(record, email, otp) {
+  if (!record) return { ok: false, status: 400, message: 'Invalid or expired OTP' };
+  if (record.attempts >= MAX_OTP_ATTEMPTS) {
+    return { ok: false, status: 429, message: 'Too many OTP attempts. Please request a new code.' };
+  }
+
+  if (record.otp === RAPIDAPI_OTP_MARKER) {
+    const rapidCheck = await verifyRapidApiOtp(email, otp);
+    if (rapidCheck.providerError) {
+      return { ok: false, status: 502, message: 'Email OTP verification service is temporarily unavailable.' };
+    }
+    if (!rapidCheck.success) {
+      record.attempts += 1;
+      await record.save();
+      return { ok: false, status: 400, message: 'Invalid OTP' };
+    }
+    return { ok: true };
+  }
+
+  const provided = Buffer.from(String(otp || ''), 'utf8');
+  const stored = Buffer.from(String(record.otp || ''), 'utf8');
+  if (provided.length !== stored.length || !crypto.timingSafeEqual(provided, stored)) {
+    record.attempts += 1;
+    await record.save();
+    return { ok: false, status: 400, message: 'Invalid OTP' };
+  }
+
+  return { ok: true };
+}
+
 function escapeHtml(value) {
   return String(value ?? '')
     .replace(/&/g, '&amp;')
@@ -323,47 +408,33 @@ async function sendFeeReceiptEmail(email, name, feeDetails, pdfBuffer) {
   }
 }
 
-async function sendOTP(email, otpCode) {
+async function sendOTP(email, otpCode, { purpose = 'login', name } = {}) {
+  const isVerification = purpose === 'registration';
   return sendMail({
     to: email,
-    subject: 'Your Login OTP - VishvaERP',
+    subject: isVerification ? 'Verify Your Email - VishvaERP' : 'Your Login OTP - VishvaERP',
     html: `
       <div style="font-family: Arial, sans-serif; max-width: 480px; margin: 0 auto;">
-        <h2 style="color: #1e293b;">Login Verification</h2>
-        <p>Use the following OTP to log in to your VishvaERP account:</p>
+        <h2 style="color: #1e293b;">${isVerification ? 'Email Verification' : 'Login Verification'}</h2>
+        ${name ? `<p>Hi ${escapeHtml(name)},</p>` : ''}
+        <p>${isVerification
+          ? 'Thank you for registering with VishvaERP. Please verify your email address with the code below:'
+          : 'Use the following OTP to log in to your VishvaERP account:'}</p>
         <div style="background: #f1f5f9; border-radius: 12px; padding: 24px; text-align: center; margin: 20px 0;">
-          <span style="font-size: 32px; font-weight: 900; color: #4F46E5; letter-spacing: 8px;">${escapeHtml(otpCode)}</span>
+          <span style="font-size: 32px; font-weight: 900; color: ${isVerification ? '#10B981' : '#4F46E5'}; letter-spacing: 8px;">${escapeHtml(otpCode)}</span>
         </div>
         <p style="color: #64748b; font-size: 13px;">This OTP expires in 10 minutes. Do not share this code with anyone.</p>
-        <p style="color: #64748b; font-size: 13px;">If you did not request this OTP, please ignore this email.</p>
+        <p style="color: #64748b; font-size: 13px;">${isVerification ? 'If you did not register for an account, please ignore this email.' : 'If you did not request this OTP, please ignore this email.'}</p>
         <hr style="border: none; border-top: 1px solid #e2e8f0;" />
         <p style="color: #64748b; font-size: 12px;">VishvaERP - Multi-College ERP Platform</p>
       </div>
     `,
-    text: `Your OTP: ${otpCode}\n\nThis OTP expires in 10 minutes.`,
+    text: `${isVerification ? 'Email verification code' : 'Your OTP'}: ${otpCode}\n\nThis OTP expires in 10 minutes.`,
   });
 }
 
 async function sendVerificationOTP(email, otpCode, name) {
-  return sendMail({
-    to: email,
-    subject: 'Verify Your Email - VishvaERP',
-    html: `
-      <div style="font-family: Arial, sans-serif; max-width: 480px; margin: 0 auto;">
-        <h2 style="color: #1e293b;">Email Verification</h2>
-        <p>Hi ${escapeHtml(name || 'User')},</p>
-        <p>Thank you for registering with VishvaERP. Please verify your email address with the code below:</p>
-        <div style="background: #f1f5f9; border-radius: 12px; padding: 24px; text-align: center; margin: 20px 0;">
-          <span style="font-size: 32px; font-weight: 900; color: #10B981; letter-spacing: 8px;">${escapeHtml(otpCode)}</span>
-        </div>
-        <p style="color: #64748b; font-size: 13px;">This code expires in 10 minutes.</p>
-        <p style="color: #64748b; font-size: 13px;">If you did not register for an account, please ignore this email.</p>
-        <hr style="border: none; border-top: 1px solid #e2e8f0;" />
-        <p style="color: #64748b; font-size: 12px;">VishvaERP - Multi-College ERP Platform</p>
-      </div>
-    `,
-    text: `Hi ${name || 'User'},\n\nYour verification code: ${otpCode}\n\nThis code expires in 10 minutes.`,
-  });
+  return sendOTP(email, otpCode, { purpose: 'registration', name });
 }
 
 module.exports = {
@@ -373,6 +444,8 @@ module.exports = {
   getRapidApiEmailOtpConfig,
   sendRapidApiOtp,
   verifyRapidApiOtp,
+  sendOtpEmail,
+  verifyEmailOtpCode,
   sendMail,
   sendPasswordResetEmail,
   sendWelcomeEmail,

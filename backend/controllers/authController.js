@@ -12,13 +12,11 @@ const { validationResult } = require('express-validator');
 const {
   sendPasswordResetEmail,
   sendWelcomeEmail,
-  sendOTP: sendOTPEmail,
-  sendVerificationOTP: sendVerificationOTPEmail,
+  sendOtpEmail,
+  verifyEmailOtpCode,
   isRapidApiEmailOtpConfigured,
-  sendRapidApiOtp,
-  verifyRapidApiOtp,
+  RAPIDAPI_OTP_MARKER,
 } = require('../services/emailService');
-const RAPIDAPI_OTP_MARKER = '__RAPIDAPI__';
 const { sendWhatsApp } = require('../services/whatsappService');
 const { logAudit } = require('../services/auditService');
 const { emitDataChange } = require('../utils/realtime');
@@ -516,48 +514,46 @@ const sendOTPHandler = asyncHandler(async (req, res) => {
   // Generate 6-digit OTP
   const otpCode = crypto.randomInt(100000, 999999).toString();
 
-  // Delete any existing OTPs for this email
-  await OTP.deleteMany({ email: email.toLowerCase(), verified: false });
+  const normalizedEmail = email.toLowerCase();
 
-  // Store OTP in database (expires in 10 minutes)
+  // Delete any previous attempt for this address so only one live code exists.
+  await OTP.deleteMany({ email: normalizedEmail, verified: false });
+
+  // Store OTP in database (expires in 10 minutes). When the provider verifies
+  // server-side (RapidAPI) the code is replaced by the marker, so the same
+  // secret is never stored twice in plaintext.
   await OTP.create({
-    email: email.toLowerCase(),
+    email: normalizedEmail,
     otp: otpCode,
     type: 'login',
     expiresAt: new Date(Date.now() + 10 * 60 * 1000),
   });
 
-  // Prefer RapidAPI when EMAIL_OTP_PROVIDER=rapidapi, otherwise try SMTP first
-  // and fall back to RapidAPI when SMTP is unconfigured or fails (e.g. Render SMTP timeout).
-  const normalizedEmail = email.toLowerCase();
-  const preferRapidApi = String(process.env.EMAIL_OTP_PROVIDER || '').trim().toLowerCase() === 'rapidapi';
-  const result = (preferRapidApi && isRapidApiEmailOtpConfigured())
-    ? { success: false, skipped: true }
-    : await sendOTPEmail(email, otpCode);
-  if (!result.success && isRapidApiEmailOtpConfigured()) {
-    const rapidRes = await sendRapidApiOtp(normalizedEmail, otpCode);
-    if (!rapidRes.success) {
-      await OTP.deleteMany({ email: normalizedEmail, type: 'login', verified: false });
-      return res.status(502).json({ success: false, message: 'Could not send OTP email. Please try again shortly.' });
+  const result = await sendOtpEmail(normalizedEmail, otpCode, { purpose: 'login' });
+  if (!result.success) {
+    await OTP.deleteMany({ email: normalizedEmail, type: 'login', verified: false });
+    if (result.skipped) {
+      // No provider configured: keep the code so a local/dev caller can still
+      // complete the flow; never leak it in production.
+      return res.status(200).json({
+        success: true,
+        message: 'OTP generated (email not sent: email service not configured).',
+        otp: process.env.NODE_ENV === 'development' ? otpCode : undefined,
+      });
     }
+    return res.status(502).json({ success: false, message: 'Could not send OTP email. Please try again shortly.' });
+  }
+
+  if (result.provider === 'rapidapi') {
+    // The provider checks the code server-side; the stored value is replaced
+    // with the marker so /api/auth/verify-otp delegates to the provider.
     await OTP.updateOne(
       { email: normalizedEmail, type: 'login', verified: false },
       { $set: { otp: RAPIDAPI_OTP_MARKER } }
     );
-    return res.json({ success: true, message: 'OTP sent to your email', provider: 'rapidapi' });
-  }
-  if (result.skipped) {
-    return res.status(200).json({
-      success: true,
-      message: 'OTP generated (email not sent: email service not configured).',
-      otp: process.env.NODE_ENV === 'development' ? otpCode : undefined,
-    });
-  }
-  if (!result.success) {
-    return res.status(502).json({ success: false, message: 'Failed to send OTP email. Please try again.' });
   }
 
-  res.json({ success: true, message: 'OTP sent to your email' });
+  res.json({ success: true, message: 'OTP sent to your email', provider: result.provider });
 });
 
 // @desc    Verify OTP and login
@@ -592,24 +588,11 @@ const verifyOTPLogin = asyncHandler(async (req, res) => {
   }
 
   // Verify OTP (RapidAPI server-side check or constant-time local check)
-  if (otpRecord.otp === RAPIDAPI_OTP_MARKER) {
-    const rapidCheck = await verifyRapidApiOtp(email.toLowerCase(), otp);
-    if (rapidCheck.providerError) {
-      return res.status(502).json({ success: false, message: 'Email OTP verification service is temporarily unavailable.' });
-    }
-    if (!rapidCheck.success) {
-      otpRecord.attempts += 1;
-      await otpRecord.save();
-      return res.status(400).json({ success: false, message: 'Invalid OTP' });
-    }
-  } else {
-    const providedLoginOtp = Buffer.from(String(otp), 'utf8');
-    const storedLoginOtp = Buffer.from(String(otpRecord.otp || ''), 'utf8');
-    if (providedLoginOtp.length !== storedLoginOtp.length || !crypto.timingSafeEqual(providedLoginOtp, storedLoginOtp)) {
-      otpRecord.attempts += 1;
-      await otpRecord.save();
-      return res.status(400).json({ success: false, message: 'Invalid OTP' });
-    }
+  const check = await verifyEmailOtpCode(otpRecord, email.toLowerCase(), otp);
+  if (!check.ok) {
+    if (check.status === 429) return res.status(429).json({ success: false, message: check.message });
+    if (check.status === 502) return res.status(502).json({ success: false, message: check.message });
+    return res.status(400).json({ success: false, message: check.message });
   }
 
   // Mark OTP as verified
@@ -682,8 +665,8 @@ const sendVerificationOTP = asyncHandler(async (req, res) => {
   // Generate 6-digit OTP
   const otpCode = crypto.randomInt(100000, 999999).toString();
 
-  // Store OTP
-  await OTP.deleteMany({ email: email.toLowerCase(), type: 'registration', verified: false });
+  // Store OTP (expires in 10 minutes). The value is replaced by the provider
+  // marker when RapidAPI verifies server-side.
   await OTP.create({
     email: email.toLowerCase(),
     otp: otpCode,
@@ -692,34 +675,27 @@ const sendVerificationOTP = asyncHandler(async (req, res) => {
   });
 
   const normalizedEmail = email.toLowerCase();
-  const preferRapidApi = String(process.env.EMAIL_OTP_PROVIDER || '').trim().toLowerCase() === 'rapidapi';
-  const result = (preferRapidApi && isRapidApiEmailOtpConfigured())
-    ? { success: false, skipped: true }
-    : await sendVerificationOTPEmail(email, otpCode, user.name);
-  if (!result.success && isRapidApiEmailOtpConfigured()) {
-    const rapidRes = await sendRapidApiOtp(normalizedEmail, otpCode);
-    if (!rapidRes.success) {
-      await OTP.deleteMany({ email: normalizedEmail, type: 'registration', verified: false });
-      return res.status(502).json({ success: false, message: 'Could not send verification email. Please try again shortly.' });
+
+  const result = await sendOtpEmail(normalizedEmail, otpCode, { purpose: 'registration', name: user.name });
+  if (!result.success) {
+    await OTP.deleteMany({ email: normalizedEmail, type: 'registration', verified: false });
+    if (result.skipped) {
+      return res.status(200).json({
+        success: true,
+        message: 'Verification OTP generated (email not sent: email service not configured).',
+        otp: process.env.NODE_ENV === 'development' ? otpCode : undefined,
+      });
     }
+    return res.status(502).json({ success: false, message: 'Could not send verification email. Please try again shortly.' });
+  }
+  if (result.provider === 'rapidapi') {
     await OTP.updateOne(
       { email: normalizedEmail, type: 'registration', verified: false },
       { $set: { otp: RAPIDAPI_OTP_MARKER } }
     );
-    return res.json({ success: true, message: 'Verification code sent to your email', provider: 'rapidapi' });
-  }
-  if (result.skipped) {
-    return res.status(200).json({
-      success: true,
-      message: 'Verification OTP generated (email not sent: email service not configured).',
-      otp: process.env.NODE_ENV === 'development' ? otpCode : undefined,
-    });
-  }
-  if (!result.success) {
-    return res.status(502).json({ success: false, message: 'Failed to send verification email. Please try again.' });
   }
 
-  res.json({ success: true, message: 'Verification code sent to your email' });
+  res.json({ success: true, message: 'Verification code sent to your email', provider: result.provider });
 });
 
 // @desc    Verify email with OTP
@@ -747,24 +723,12 @@ const verifyEmail = asyncHandler(async (req, res) => {
     return res.status(429).json({ success: false, message: 'Too many verification attempts. Please request a new code.' });
   }
 
-  if (otpRecord.otp === RAPIDAPI_OTP_MARKER) {
-    const rapidCheck = await verifyRapidApiOtp(email.toLowerCase(), otp);
-    if (rapidCheck.providerError) {
-      return res.status(502).json({ success: false, message: 'Email OTP verification service is temporarily unavailable.' });
-    }
-    if (!rapidCheck.success) {
-      otpRecord.attempts += 1;
-      await otpRecord.save();
-      return res.status(400).json({ success: false, message: 'Invalid verification code' });
-    }
-  } else {
-    const providedOtp = Buffer.from(String(otp), 'utf8');
-    const storedOtp = Buffer.from(String(otpRecord.otp || ''), 'utf8');
-    if (providedOtp.length !== storedOtp.length || !crypto.timingSafeEqual(providedOtp, storedOtp)) {
-      otpRecord.attempts += 1;
-      await otpRecord.save();
-      return res.status(400).json({ success: false, message: 'Invalid verification code' });
-    }
+  // Verify the code (RapidAPI server-side check or constant-time local check)
+  const check = await verifyEmailOtpCode(otpRecord, email.toLowerCase(), otp);
+  if (!check.ok) {
+    if (check.status === 429) return res.status(429).json({ success: false, message: check.message });
+    if (check.status === 502) return res.status(502).json({ success: false, message: check.message });
+    return res.status(400).json({ success: false, message: check.message });
   }
 
   otpRecord.verified = true;

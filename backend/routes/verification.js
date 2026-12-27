@@ -16,6 +16,11 @@ router.post('/check', verifyLimiter, checkCode);
 router.post('/verify-and-login', verifyLimiter, verifyAndLogin);
 router.get('/attempts', verifyLimiter, getAttempts);
 
+// Existing deployment: POST /api/auth/send-otp & /api/auth/verify-otp are the
+// public email/phone OTP flows (see backend/controllers/authController.js). The
+// /api/verification/* router stays Twilio-verify-only — its email channel is
+// forwarded to Twilio, not to this provider.
+
 router.use(protect);
 router.post('/totp/setup', setupTotp);
 router.post('/totp/verify', verifyTotp);

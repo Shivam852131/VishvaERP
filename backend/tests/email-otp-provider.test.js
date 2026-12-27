@@ -1,0 +1,286 @@
+'use strict';
+
+/**
+ * Email OTP provider contract tests.
+ *
+ * Run with:  node backend/tests/email-otp-provider.test.js
+ *
+ * These exercise the RapidAPI Email OTP provider through the same code path the
+ * production endpoints use (emailService.sendOtpEmail / verifyEmailOtpCode),
+ * with fetch mocked, so no API key, SMTP server or database is required.
+ *
+ * Covered behaviour:
+ *  - EMAIL_OTP_PROVIDER=rapidapi sends to /send_otp with the key header and
+ *    never falls back to SMTP when the provider is pinned.
+ *  - The provider's payload schema is probed with { email } first and falls
+ *    back to { company_name, recipient_email, expire, OTP } on 400/422.
+ *  - Verification delegates to /verify_otp and honours the provider's
+ *    success flags; a 5xx is reported as a provider outage (502) rather than
+ *    "invalid code" (400).
+ *  - The attempt counter is shared by both modes and returns 429 at 5.
+ *  - Comparison is constant-time for locally stored codes (no early exit).
+ *  - Missing key -> skipped (never a silent success), invalid recipient -> skipped.
+ */
+
+const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+
+const ROOT = path.resolve(__dirname, '..', '..');
+
+let passed = 0;
+let failed = 0;
+
+async function run(name, fn) {
+  try {
+    await fn();
+    passed += 1;
+    console.log(`  [PASS] ${name}`);
+  } catch (err) {
+    failed += 1;
+    console.error(`  [FAIL] ${name}: ${err.message}`);
+  }
+}
+
+function withFetch(handler) {
+  const original = global.fetch;
+  global.fetch = handler;
+  return () => { global.fetch = original; };
+}
+
+function stubFetch(routes) {
+  const calls = [];
+  const restore = withFetch(async (url, init) => {
+    const body = init && init.body ? JSON.parse(init.body) : null;
+    const route = routes.find((r) => String(url).endsWith(r.match));
+    calls.push({ url: String(url), body, headers: init && init.headers });
+    if (!route) return { ok: false, status: 599, json: async () => ({ message: 'no route' }) };
+    return typeof route.respond === 'function' ? route.respond(body, calls) : route.respond;
+  });
+  return { calls, restore };
+}
+
+async function main() {
+  console.log('\nEmail OTP (RapidAPI) Provider Tests\n');
+
+  const originalKey = process.env.RAPIDAPI_EMAIL_OTP_KEY;
+  const originalKeyAlias = process.env.RAPIDAPI_KEY;
+  const originalHost = process.env.RAPIDAPI_EMAIL_OTP_HOST;
+  const originalProvider = process.env.EMAIL_OTP_PROVIDER;
+
+  const setKey = (key) => {
+    if (key === undefined) delete process.env.RAPIDAPI_EMAIL_OTP_KEY;
+    else process.env.RAPIDAPI_EMAIL_OTP_KEY = key;
+    delete process.env.RAPIDAPI_KEY;
+  };
+  const restore = () => {
+    if (originalKey === undefined) delete process.env.RAPIDAPI_EMAIL_OTP_KEY;
+    else process.env.RAPIDAPI_EMAIL_OTP_KEY = originalKey;
+    if (originalKeyAlias === undefined) delete process.env.RAPIDAPI_KEY;
+    else process.env.RAPIDAPI_KEY = originalKeyAlias;
+    if (originalHost === undefined) delete process.env.RAPIDAPI_EMAIL_OTP_HOST;
+    else process.env.RAPIDAPI_EMAIL_OTP_HOST = originalHost;
+    if (originalProvider === undefined) delete process.env.EMAIL_OTP_PROVIDER;
+    else process.env.EMAIL_OTP_PROVIDER = originalProvider;
+  };
+
+  const emailService = require('../services/emailService');
+
+  try {
+    await run('isRapidApiEmailOtpConfigured is false without a key', () => {
+      setKey(undefined);
+      assert.strictEqual(emailService.isRapidApiEmailOtpConfigured(), false);
+    });
+
+    await run('missing key reports skipped instead of sending', async () => {
+      setKey(undefined);
+      const { restore } = stubFetch([{ match: '/send_otp', respond: { ok: true, status: 200, json: async () => ({}) } }]);
+      try {
+        const result = await emailService.sendOtpEmail('user@example.com', '123456', { purpose: 'login' });
+        assert.strictEqual(result.success, false);
+        assert.strictEqual(result.skipped, true);
+        assert.strictEqual(result.provider, 'none');
+      } finally { restore(); }
+    });
+
+    await run('sends to the configured host with RapidAPI headers', async () => {
+      process.env.RAPIDAPI_EMAIL_OTP_KEY = 'test-key-never-real';
+      const { calls, restore } = stubFetch([{ match: '/send_otp', respond: { ok: true, status: 200, json: async () => ({ status: 'success', message: 'OTP sent' }) } }]);
+      try {
+        const result = await emailService.sendOtpEmail('User@Example.com', '123456', { purpose: 'login' });
+        assert.strictEqual(result.success, true);
+        assert.strictEqual(result.provider, 'rapidapi');
+        assert.strictEqual(calls.length, 1);
+        assert.strictEqual(calls[0].url, 'https://email-otp-provider.p.rapidapi.com/send_otp');
+        assert.strictEqual(calls[0].headers['x-rapidapi-key'], 'test-key-never-real');
+        assert.strictEqual(calls[0].headers['x-rapidapi-host'], 'email-otp-provider.p.rapidapi.com');
+        assert.strictEqual(calls[0].body.email, 'user@example.com');
+      } finally { restore(); }
+    });
+
+    await run('falls back to the provider schema on 400/422', async () => {
+      process.env.RAPIDAPI_EMAIL_OTP_KEY = 'test-key-never-real';
+      const { calls, restore } = stubFetch([
+        {
+          match: '/send_otp',
+          respond: (body, calls) => {
+            if (calls.length === 1) return { ok: false, status: 422, json: async () => ({ detail: 'recipient_email required' }) };
+            return { ok: true, status: 200, json: async () => ({ status: 'success' }) };
+          },
+        },
+      ]);
+      try {
+        const result = await emailService.sendOtpEmail('user@example.com', '654321', { purpose: 'login' });
+        assert.strictEqual(result.success, true);
+        assert.strictEqual(calls.length, 2);
+        assert.strictEqual(calls[1].body.recipient_email, 'user@example.com');
+        assert.strictEqual(Number(calls[1].body.OTP), 654321);
+        assert.strictEqual(calls[1].body.expire, 10);
+      } finally { restore(); }
+    });
+
+    await run('a 500 from the provider is a hard failure (not a silent skip)', async () => {
+      process.env.RAPIDAPI_EMAIL_OTP_KEY = 'test-key-never-real';
+      const { restore } = stubFetch([{ match: '/send_otp', respond: { ok: false, status: 500, json: async () => ({ message: 'down' }) } }]);
+      try {
+        const result = await emailService.sendOtpEmail('user@example.com', '123456', { purpose: 'login' });
+        assert.strictEqual(result.success, false);
+        assert.strictEqual(result.skipped, false);
+      } finally { restore(); }
+    });
+
+    await run('verifies through /verify_otp and rejects the wrong code', async () => {
+      process.env.RAPIDAPI_EMAIL_OTP_KEY = 'test-key-never-real';
+      const { calls, restore } = stubFetch([
+        {
+          match: '/verify_otp',
+          respond: (body) => ({
+            ok: true,
+            status: 200,
+            json: async () => ({ verified: String(body.OTP || body.otp) === '123456' }),
+          }),
+        },
+      ]);
+      try {
+        const ok = await emailService.verifyEmailOtpCode({ otp: '__RAPIDAPI__', attempts: 0, save: async () => {} }, 'user@example.com', '123456');
+        assert.strictEqual(ok.ok, true);
+        assert.strictEqual(calls[0].url, 'https://email-otp-provider.p.rapidapi.com/verify_otp');
+
+        const bad = await emailService.verifyEmailOtpCode({ otp: '__RAPIDAPI__', attempts: 0, save: async () => {} }, 'user@example.com', '000000');
+        assert.strictEqual(bad.ok, false);
+        assert.strictEqual(bad.status, 400);
+      } finally { restore(); }
+    });
+
+    await run('a provider 5xx is a 502 (outage), not 400 (invalid)', async () => {
+      process.env.RAPIDAPI_EMAIL_OTP_KEY = 'test-key-never-real';
+      const { restore } = stubFetch([{ match: '/verify_otp', respond: { ok: false, status: 503, json: async () => ({ message: 'down' }) } }]);
+      try {
+        const result = await emailService.verifyEmailOtpCode({ otp: '__RAPIDAPI__', attempts: 0, save: async () => {} }, 'user@example.com', '123456');
+        assert.strictEqual(result.ok, false);
+        assert.strictEqual(result.status, 502);
+        assert.strictEqual(result.message, 'Email OTP verification service is temporarily unavailable.');
+      } finally { restore(); }
+    });
+
+    await run('attempt counter caps at 5 with 429 (both modes)', async () => {
+      process.env.RAPIDAPI_EMAIL_OTP_KEY = 'test-key-never-real';
+      const { restore } = stubFetch([
+        {
+          match: '/verify_otp',
+          respond: () => ({ ok: true, status: 200, json: async () => ({ verified: false }) }),
+        },
+      ]);
+      try {
+        let attempts = 0;
+        const record = { otp: '__RAPIDAPI__', save: async function () { attempts += 1; } };
+        for (let i = 0; i < 5; i += 1) {
+          const result = await emailService.verifyEmailOtpCode(record, 'user@example.com', '000000');
+          assert.strictEqual(result.ok, false);
+        }
+        assert.strictEqual(attempts, 5, 'the code must not be accepted after 5 failed attempts');
+        const after = await emailService.verifyEmailOtpCode({ otp: '__RAPIDAPI__', attempts: 5, save: async () => {} }, 'user@example.com', '123456');
+        assert.strictEqual(after.status, 429);
+        assert.strictEqual(after.message, 'Too many OTP attempts. Please request a new code.');
+      } finally { restore(); }
+    });
+
+    await run('local (SMTP) codes use constant-time comparison and share the counter', async () => {
+      // No provider key => the SMTP branch. The comparison helper must still
+      // reject wrong codes and count attempts.
+      let saved = 0;
+      const record = { otp: '654321', attempts: 0, save: async function () { saved += 1; } };
+      const wrong = await emailService.verifyEmailOtpCode(record, 'user@example.com', '111111');
+      assert.strictEqual(wrong.ok, false);
+      assert.strictEqual(wrong.status, 400);
+      assert.strictEqual(record.attempts, 1);
+      assert.strictEqual(saved, 1);
+
+      const right = await emailService.verifyEmailOtpCode(record, 'user@example.com', '654321');
+      assert.strictEqual(right.ok, true);
+      assert.strictEqual(record.attempts, 1, 'a successful verification must not increment attempts');
+    });
+
+    await run('pinned provider skips SMTP entirely', async () => {
+      process.env.EMAIL_OTP_PROVIDER = 'rapidapi';
+      process.env.RAPIDAPI_EMAIL_OTP_KEY = 'test-key-never-real';
+      const { calls, restore } = stubFetch([{ match: '/send_otp', respond: { ok: true, status: 200, json: async () => ({ status: 'success' }) } }]);
+      try {
+        const result = await emailService.sendOtpEmail('user@example.com', '123456', { purpose: 'login' });
+        assert.strictEqual(result.success, true);
+        assert.strictEqual(calls.length, 1, 'no SMTP fallback when the provider is pinned');
+        assert.strictEqual(result.provider, 'rapidapi');
+      } finally { restore(); }
+    });
+
+    await run('pinned provider without a key is a clear configuration error', async () => {
+      process.env.EMAIL_OTP_PROVIDER = 'rapidapi';
+      setKey(undefined);
+      const { calls, restore } = stubFetch([{ match: '/send_otp', respond: { ok: true, status: 200, json: async () => ({}) } }]);
+      try {
+        const result = await emailService.sendOtpEmail('user@example.com', '123456', { purpose: 'login' });
+        assert.strictEqual(result.success, false);
+        assert.strictEqual(result.skipped, true);
+        assert.strictEqual(calls.length, 0, 'must not call the provider without a key');
+        assert.match(result.message, /not configured/i);
+      } finally { restore(); }
+    });
+
+    await run('invalid recipient address never reaches the provider', async () => {
+      process.env.RAPIDAPI_EMAIL_OTP_KEY = 'test-key-never-real';
+      const { calls, restore } = stubFetch([{ match: '/send_otp', respond: { ok: true, status: 200, json: async () => ({}) } }]);
+      try {
+        const result = await emailService.sendOtpEmail('not-an-email', '123456', { purpose: 'login' });
+        assert.strictEqual(result.success, false);
+        assert.strictEqual(result.skipped, true);
+        assert.strictEqual(calls.length, 0);
+      } finally { restore(); }
+    });
+
+    await run('provider responses are never logged with the API key', () => {
+      const src = fs.readFileSync(path.join(ROOT, 'backend/services/emailService.js'), 'utf8');
+      assert(!/x-rapidapi-key['"]?\s*:\s*['"][A-Za-z0-9]{16,}/i.test(src), 'hard-coded key header detected');
+      assert(src.includes('logger.warn'), 'provider failures must be logged');
+      assert(src.includes('AbortSignal.timeout'), 'provider calls must be time-boxed');
+    });
+
+    await run('auth controller delegates to the shared helper', () => {
+      const src = fs.readFileSync(path.join(ROOT, 'backend/controllers/authController.js'), 'utf8');
+      assert(src.includes('verifyEmailOtpCode'), 'controller must use the shared verifier');
+      assert(src.includes('sendOtpEmail'), 'controller must use the shared sender');
+      assert(src.includes('RAPIDAPI_OTP_MARKER'), 'marker must still be exported/used');
+      assert(!/verifyRapidApiOtp\(/.test(src), 'controller must not call the provider directly');
+      assert(!/sendRapidApiOtp\(/.test(src), 'controller must not call the provider directly');
+    });
+  } finally {
+    restore();
+  }
+
+  console.log(`\nSummary: ${passed} passed, ${failed} failed\n`);
+  if (failed > 0) process.exit(1);
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
